@@ -1,3 +1,4 @@
+
 name: Deploy PurpleWave to GitHub Pages
 
 on:
@@ -35,6 +36,8 @@ jobs:
         run: npm run build
         env:
           VITE_YOUTUBE_API_KEY: ${{ secrets.VITE_YOUTUBE_API_KEY }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
 
       - name: Upload website
         uses: actions/upload-pages-artifact@v3
