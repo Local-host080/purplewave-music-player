@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { supabase } from './supabaseClient';
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
   SkipBack, SkipForward, Shuffle, Repeat, Volume2, VolumeX, ListMusic,
@@ -16,12 +17,182 @@ const demoTracks = [
   { id: 'OPf0YbXqDm0', title: 'Uptown Funk', artist: 'Mark Ronson ft. Bruno Mars', duration: '4:30' },
 ];
 
+const ROOM_ID = 'purplewave-private';
+const ALLOWED_USER_IDS = [
+  '0f86bdcd-85bd-4f55-b91f-443ed3a5ef7b', // Cuttu
+  'e976d007-5068-4093-bb3b-c469ee345ed4', // You
+];
+
 const thumb = id => `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
 const readStore = (key, fallback) => {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
 };
 
 function App() {
+  const [session, setSession] = useState(null);
+const [loginEmail, setLoginEmail] = useState('');
+const [loginPassword, setLoginPassword] = useState('');
+const [loginError, setLoginError] = useState('');
+
+useEffect(() => {
+  supabase.auth.getSession().then(({ data }) => {
+    setSession(data.session);
+  });
+
+  const { data: listener } = supabase.auth.onAuthStateChange(
+    (_event, session) => {
+      setSession(session);
+    }
+  );
+
+  return () => listener.subscription.unsubscribe();
+}, []);
+
+useEffect(() => {
+  if (!session?.user?.id) {
+    setRoomReady(false);
+    setRoomStatus('Sign in to join the room');
+    return;
+  }
+console.log('ROOM AUTH CHECK:', {
+  signedInId: session.user.id,
+  allowedIds: ALLOWED_USER_IDS,
+  authorized: ALLOWED_USER_IDS.includes(session.user.id)
+});
+  if (!ALLOWED_USER_IDS.includes(session.user.id)) {
+    setRoomStatus('Not authorized for this room');
+    setRoomReady(false);
+    return;
+  }
+
+  let active = true;
+
+  const applyRoomState = (row) => {
+    if (!row || !active) return;
+    remoteUpdateRef.current = true;
+
+    if (row.current_video_id) {
+      const knownTrack = [...demoTracks, ...results].find(
+        (track) => track.id === row.current_video_id
+      );
+      setCurrent(knownTrack || {
+        id: row.current_video_id,
+        title: 'Shared YouTube song',
+        artist: 'PurpleWave Together',
+        duration: 'YouTube',
+      });
+    }
+
+    setPlaying(Boolean(row.is_playing));
+    setRoomStatus('Together room connected');
+    setRoomReady(true);
+    window.setTimeout(() => {
+      remoteUpdateRef.current = false;
+    }, 500);
+  };
+
+  const connectRoom = async () => {
+    const { data, error } = await supabase
+      .from('pw_room')
+      .select('*')
+      .eq('id', ROOM_ID)
+      .maybeSingle();
+
+    if (!active) return;
+
+    if (error) {
+      console.error('Could not load PurpleWave room:', error.message);
+      setRoomStatus('Room connection failed');
+      return;
+    }
+
+    if (data) applyRoomState(data);
+
+    const channel = supabase
+      .channel('purplewave-room-changes')
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'pw_room',
+          filter: `id=eq.${ROOM_ID}`,
+        },
+        (payload) => applyRoomState(payload.new)
+      )
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          setRoomStatus('Together room connected');
+          setRoomReady(true);
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          setRoomStatus('Room connection failed');
+        }
+      });
+
+    return channel;
+  };
+
+  let roomChannel;
+  connectRoom().then((channel) => { roomChannel = channel; });
+
+  return () => {
+    active = false;
+    if (roomChannel) supabase.removeChannel(roomChannel);
+  };
+}, [session?.user?.id]);
+
+async function publishRoomState(track, shouldPlay) {
+  if (!roomReady || !session?.user?.id || remoteUpdateRef.current) return;
+
+  const { error } = await supabase
+    .from('pw_room')
+    .update({
+      current_video_id: track?.id || null,
+      playback_position: 0,
+      is_playing: Boolean(shouldPlay),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', ROOM_ID);
+
+  if (error) {
+    console.error('Could not sync PurpleWave playback:', error.message);
+    setToast('Could not sync with Cuttu');
+  }
+}
+
+function sendYouTubeCommand(command, args = []) {
+  const frame = playerRef.current;
+  if (!frame?.contentWindow) return;
+
+  frame.contentWindow.postMessage(
+    JSON.stringify({ event: 'command', func: command, args }),
+    'https://www.youtube-nocookie.com'
+  );
+}
+
+const handleYouTubeFrameLoad = () => {
+  if (playing) {
+    sendYouTubeCommand('playVideo');
+  } else {
+    sendYouTubeCommand('pauseVideo');
+  }
+};
+
+const handleLogin = async (e) => {
+  e.preventDefault();
+  setLoginError('');
+
+  const { error } = await supabase.auth.signInWithPassword({
+    email: loginEmail,
+    password: loginPassword,
+  });
+
+  if (error) setLoginError(error.message);
+};
+
+const handleLogout = async () => {
+  await supabase.auth.signOut();
+};
   const [tracks] = useState(demoTracks);
   const [current, setCurrent] = useState(demoTracks[0]);
   const [playing, setPlaying] = useState(false);
@@ -42,9 +213,34 @@ function App() {
   const [mobileNav, setMobileNav] = useState(false);
   const [playerExpanded, setPlayerExpanded] = useState(false);
   const [toast, setToast] = useState('');
+  const [roomStatus, setRoomStatus] = useState('Connecting room...');
+  const [roomReady, setRoomReady] = useState(false);
+  const remoteUpdateRef = useRef(false);
   const playerRef = useRef(null);
   const apiKey = import.meta.env.VITE_YOUTUBE_API_KEY;
+useEffect(() => {
+  const checkSupabase = async () => {
+    try {
+      const response = await fetch(
+        `${import.meta.env.VITE_SUPABASE_URL}/auth/v1/health`,
+        {
+          headers: {
+            apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
+          },
+        }
+      );
 
+      console.log(
+        'Supabase connection:',
+        response.ok ? 'Connected!' : 'Not connected'
+      );
+    } catch (error) {
+      console.error('Supabase connection error:', error);
+    }
+  };
+
+  checkSupabase();
+}, []);
   useEffect(() => localStorage.setItem('pw-liked', JSON.stringify(liked)), [liked]);
   useEffect(() => localStorage.setItem('pw-recent', JSON.stringify(recent)), [recent]);
   useEffect(() => localStorage.setItem('pw-playlists', JSON.stringify(playlists)), [playlists]);
@@ -81,13 +277,22 @@ function App() {
   function playTrack(track) {
     setCurrent(track);
     setPlaying(true);
+    publishRoomState(track, true);
     setQueue(prev => prev.length ? prev : tracks.filter(t => t.id !== track.id));
     setPlayerExpanded(false);
   }
   function togglePlay() {
     if (!current) return;
-    setPlaying(p => !p);
+    const nextPlaying = !playing;
+    setPlaying(nextPlaying);
+    publishRoomState(current, nextPlaying);
   }
+  useEffect(() => {
+    if (!current?.id) return;
+    if (playing) sendYouTubeCommand('playVideo');
+    else sendYouTubeCommand('pauseVideo');
+  }, [playing, current?.id]);
+
   function nextTrack() {
     const source = queue.length ? queue : tracks;
     const index = source.findIndex(t => t.id === current?.id);
@@ -146,7 +351,29 @@ function App() {
       <button className="icon-button" aria-label="Add to queue" onClick={() => addToQueue(track)}><MoreHorizontal size={19} /></button>
     </div>
   );
-
+if (!session) {
+  return (
+    <main className="login-screen">
+      <div className="login-glow login-glow-one" />
+      <div className="login-glow login-glow-two" />
+      <section className="login-card">
+        <div className="login-brand-mark"><Disc3 size={30} /></div>
+        <p className="login-eyebrow">YOUR PRIVATE LISTENING ROOM</p>
+        <h1>Welcome to <span>PurpleWave</span></h1>
+        <p className="login-subtitle">Sign in to tune in, share songs, and enjoy your own little music space.</p>
+        <form className="login-form" onSubmit={handleLogin}>
+          <label htmlFor="login-email">Email address</label>
+          <input id="login-email" type="email" placeholder="you@example.com" value={loginEmail} onChange={(e) => setLoginEmail(e.target.value)} autoComplete="username" required />
+          <label htmlFor="login-password">Password</label>
+          <input id="login-password" type="password" placeholder="Enter your password" value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} autoComplete="current-password" required />
+          {loginError && <p className="login-error" role="alert">{loginError}</p>}
+          <button className="login-submit" type="submit">Sign in to PurpleWave</button>
+        </form>
+        <p className="login-footer"><span>♫</span> Just you, your music, and good vibes.</p>
+      </section>
+    </main>
+  );
+}
   return (
     <div className="app-shell">
       <aside className={`sidebar ${mobileNav ? 'open' : ''}`}>
@@ -174,7 +401,9 @@ function App() {
           <button className="icon-button mobile-menu" onClick={() => setMobileNav(true)}><Menu/></button>
           <div className="top-greeting"><span>YOUR PERSONAL MUSIC SPACE</span><strong>Good vibes, on repeat.</strong></div>
           <form className="search-box" onSubmit={searchYouTube}><Search size={18}/><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search songs, artists, albums..." /><button type="submit" disabled={searching}>{searching ? '...' : 'Search'}</button></form>
+          <span style={{ fontSize: '11px', color: roomReady ? '#a77bff' : '#9c94ac', whiteSpace: 'nowrap' }}>{roomStatus}</span>
           <div className="avatar">PW</div>
+          <button onClick={handleLogout} className="sign-out-button">Sign Out</button>
         </header>
 
         <div className="content-scroll">
@@ -205,7 +434,7 @@ function App() {
       </div>
 
       {playerExpanded && <div className="mobile-player-overlay"><button className="icon-button close-expanded" onClick={() => setPlayerExpanded(false)}><X/></button><span className="eyebrow">NOW PLAYING</span><img className="expanded-art" src={current ? thumb(current.id) : ''} alt=""/><h2>{current?.title}</h2><p>{current?.artist}</p><div className="expanded-controls"><button className="icon-button" onClick={previousTrack}><SkipBack/></button><button className="play-button" onClick={togglePlay}>{playing ? <Pause fill="currentColor"/> : <Play fill="currentColor"/>}</button><button className="icon-button" onClick={nextTrack}><SkipForward/></button></div><p className="embed-note">Playback opens in the embedded YouTube player area below.</p></div>}
-      <div className="youtube-embed" aria-label="YouTube playback"><iframe ref={playerRef} title="YouTube music player" src={`https://www.youtube-nocookie.com/embed/${current?.id || demoTracks[0].id}?autoplay=${playing ? 1 : 0}&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`} allow="autoplay; encrypted-media; picture-in-picture" referrerPolicy="strict-origin-when-cross-origin" allowFullScreen /></div>
+      <div className="youtube-embed" aria-label="YouTube playback"><iframe ref={playerRef} title="YouTube music player" onLoad={handleYouTubeFrameLoad} src={`https://www.youtube-nocookie.com/embed/${current?.id || demoTracks[0].id}?autoplay=0&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`} allow="autoplay; encrypted-media; picture-in-picture" referrerPolicy="strict-origin-when-cross-origin" allowFullScreen /></div>
       {toast && <div className="toast">{toast}</div>}
     </div>
   );
