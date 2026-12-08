@@ -27,12 +27,136 @@ const thumb = id => `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
 const readStore = (key, fallback) => {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
 };
+const formatTime = seconds => {
+  const safe = Math.max(0, Math.floor(Number(seconds) || 0));
+  return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, '0')}`;
+};
+const parseDuration = value => {
+  if (!value || !String(value).includes(':')) return 0;
+  const [minutes, seconds] = String(value).split(':').map(Number);
+  return minutes * 60 + seconds;
+};
+
+const APP_SNAPSHOT_KEY = 'purplewave-session-recovery-v1';
+const readAppSnapshot = () => readStore(APP_SNAPSHOT_KEY, {});
 
 function App() {
   const [session, setSession] = useState(null);
 const [loginEmail, setLoginEmail] = useState('');
 const [loginPassword, setLoginPassword] = useState('');
 const [loginError, setLoginError] = useState('');
+  const [tracks] = useState(demoTracks);
+  const [current, setCurrent] = useState(() => readAppSnapshot().current || demoTracks[0]);
+  const [playing, setPlaying] = useState(() => Boolean(readAppSnapshot().playing));
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState([]);
+  const [searching, setSearching] = useState(false);
+  const [error, setError] = useState('');
+  const [liked, setLiked] = useState(() => readStore('pw-liked', []));
+  const [recent, setRecent] = useState(() => readStore('pw-recent', []));
+  const [playlists, setPlaylists] = useState(() => readStore('pw-playlists', [{ id: 'mix', name: 'My Playlist', ids: [] }]));
+  const [activeView, setActiveView] = useState(() => readAppSnapshot().activeView || 'Home');
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [queue, setQueue] = useState(() => Array.isArray(readAppSnapshot().queue) ? readAppSnapshot().queue : []);
+  const [shuffle, setShuffle] = useState(false);
+  const [repeat, setRepeat] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(70);
+  const [mobileNav, setMobileNav] = useState(false);
+  const [playerExpanded, setPlayerExpanded] = useState(false);
+  const [toast, setToast] = useState('');
+  const [roomStatus, setRoomStatus] = useState('Connecting room...');
+  const [roomReady, setRoomReady] = useState(false);
+  const [playbackMode, setPlaybackMode] = useState('together');
+  const [shareActivity, setShareActivity] = useState(true);
+  const [preferencesReady, setPreferencesReady] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [playbackPosition, setPlaybackPosition] = useState(() => Math.max(0, Number(readAppSnapshot().position) || 0));
+  const [currentTime, setCurrentTime] = useState(() => Math.max(0, Number(readAppSnapshot().position) || 0));
+  const [trackDuration, setTrackDuration] = useState(0);
+  const [playerReady, setPlayerReady] = useState(false);
+  const [videoDisplayMode, setVideoDisplayMode] = useState('compact');
+  const [youtubeDock, setYoutubeDock] = useState(() => readStore('pw-youtube-dock-v1', { left: null, top: null, hidden: false, side: 'right' }));
+  const youtubeDockRef = useRef(null);
+  const youtubeDragRef = useRef(null);
+  const [playerError, setPlayerError] = useState('');
+  const [needsUserPlay, setNeedsUserPlay] = useState(false);
+  const [remoteSeekRequest, setRemoteSeekRequest] = useState(null);
+  const playerRef = useRef(null);
+  const youtubePlayerRef = useRef(null);
+  const lastLoadedVideoRef = useRef(null);
+  const recoveryStateRef = useRef({});
+  const lastRoomCommandSeqRef = useRef(-1);
+  const apiKey = import.meta.env.VITE_YOUTUBE_API_KEY;
+
+
+const clampDockPosition = (left, top) => {
+  const panel = youtubeDockRef.current;
+  const width = panel?.offsetWidth || 252;
+  const height = panel?.offsetHeight || 170;
+  return {
+    left: Math.max(8, Math.min(window.innerWidth - width - 8, left)),
+    top: Math.max(8, Math.min(window.innerHeight - Math.min(height, window.innerHeight - 16) - 8, top)),
+  };
+};
+
+useEffect(() => {
+  try { localStorage.setItem('pw-youtube-dock-v1', JSON.stringify(youtubeDock)); } catch {}
+}, [youtubeDock]);
+
+function beginYoutubeDockDrag(event) {
+  if (event.button !== undefined && event.button !== 0) return;
+  event.preventDefault();
+  const panel = youtubeDockRef.current;
+  if (!panel) return;
+  const rect = panel.getBoundingClientRect();
+  youtubeDragRef.current = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    left: rect.left,
+    top: rect.top,
+    moved: false,
+    hiddenAtStart: youtubeDock.hidden,
+  };
+  event.currentTarget.setPointerCapture?.(event.pointerId);
+}
+
+function moveYoutubeDock(event) {
+  const drag = youtubeDragRef.current;
+  if (!drag || (drag.pointerId !== undefined && event.pointerId !== drag.pointerId)) return;
+  const dx = event.clientX - drag.startX;
+  const dy = event.clientY - drag.startY;
+  if (Math.abs(dx) + Math.abs(dy) > 5) drag.moved = true;
+  if (!drag.moved) return;
+  const panel = youtubeDockRef.current;
+  if (!panel) return;
+  const width = panel.offsetWidth || 252;
+  const height = panel.offsetHeight || 170;
+  const left = Math.max(8, Math.min(window.innerWidth - width - 8, drag.left + dx));
+  const top = Math.max(8, Math.min(window.innerHeight - height - 8, drag.top + dy));
+  setYoutubeDock(prev => ({ ...prev, left, top, hidden: false, side: left + width / 2 < window.innerWidth / 2 ? 'left' : 'right' }));
+}
+
+function endYoutubeDockDrag(event) {
+  const drag = youtubeDragRef.current;
+  if (!drag) return;
+  const dx = event.clientX - drag.startX;
+  const panel = youtubeDockRef.current;
+  const width = panel?.offsetWidth || 252;
+  if (Math.abs(dx) > 85) {
+    const side = dx < 0 ? 'left' : 'right';
+    setYoutubeDock(prev => ({ ...prev, hidden: true, side }));
+  } else if (drag.moved && panel) {
+    const rect = panel.getBoundingClientRect();
+    const side = rect.left + width / 2 < window.innerWidth / 2 ? 'left' : 'right';
+    const snappedLeft = side === 'left' ? 8 : Math.max(8, window.innerWidth - width - 8);
+    setYoutubeDock(prev => ({ ...prev, left: snappedLeft, top: Math.max(8, Math.min(window.innerHeight - panel.offsetHeight - 8, rect.top)), hidden: false, side }));
+  } else if (drag.hiddenAtStart) {
+    setYoutubeDock(prev => ({ ...prev, hidden: false }));
+  }
+  youtubeDragRef.current = null;
+}
 
 useEffect(() => {
   supabase.auth.getSession().then(({ data }) => {
@@ -54,11 +178,6 @@ useEffect(() => {
     setRoomStatus('Sign in to join the room');
     return;
   }
-console.log('ROOM AUTH CHECK:', {
-  signedInId: session.user.id,
-  allowedIds: ALLOWED_USER_IDS,
-  authorized: ALLOWED_USER_IDS.includes(session.user.id)
-});
   if (!ALLOWED_USER_IDS.includes(session.user.id)) {
     setRoomStatus('Not authorized for this room');
     setRoomReady(false);
@@ -68,8 +187,15 @@ console.log('ROOM AUTH CHECK:', {
   let active = true;
 
   const applyRoomState = (row) => {
-    if (!row || !active) return;
-    remoteUpdateRef.current = true;
+    if (!row || !active || playbackMode !== 'together') return;
+
+    // Ignore duplicate or out-of-order room events. The database assigns each
+    // command an atomic sequence number, so older realtime deliveries cannot
+    // roll the player back.
+    const incomingSeq = Number(row.command_seq ?? 0);
+    if (incomingSeq < lastRoomCommandSeqRef.current) return;
+    if (incomingSeq === lastRoomCommandSeqRef.current && lastRoomCommandSeqRef.current !== -1) return;
+    lastRoomCommandSeqRef.current = incomingSeq;
 
     if (row.current_video_id) {
       const knownTrack = [...demoTracks, ...results].find(
@@ -83,12 +209,25 @@ console.log('ROOM AUTH CHECK:', {
       });
     }
 
+    const savedPosition = Math.max(0, Number(row.playback_position) || 0);
+    const updatedAtMs = row.updated_at ? new Date(row.updated_at).getTime() : 0;
+    const elapsedSinceUpdate = row.is_playing && updatedAtMs
+      ? Math.max(0, (Date.now() - updatedAtMs) / 1000)
+      : 0;
+    const targetPosition = savedPosition + elapsedSinceUpdate;
+    setPlaybackPosition(targetPosition);
+    // A room update can change the position without changing the video ID.
+    // Keep an explicit remote seek request so the already-loaded player seeks too.
+    if (row.current_video_id) {
+      setRemoteSeekRequest({
+        videoId: row.current_video_id,
+        position: targetPosition,
+        eventId: row.command_id || `${incomingSeq}-${row.updated_at || ''}`, 
+      });
+    }
     setPlaying(Boolean(row.is_playing));
     setRoomStatus('Together room connected');
     setRoomReady(true);
-    window.setTimeout(() => {
-      remoteUpdateRef.current = false;
-    }, 500);
   };
 
   const connectRoom = async () => {
@@ -132,51 +271,197 @@ console.log('ROOM AUTH CHECK:', {
     return channel;
   };
 
-  let roomChannel;
-  connectRoom().then((channel) => { roomChannel = channel; });
+  let roomChannel = null;
+  connectRoom().then((channel) => {
+    roomChannel = channel;
+    if (!active && roomChannel) supabase.removeChannel(roomChannel);
+  });
 
   return () => {
     active = false;
     if (roomChannel) supabase.removeChannel(roomChannel);
   };
-}, [session?.user?.id]);
+}, [session?.user?.id, playbackMode]);
 
-async function publishRoomState(track, shouldPlay) {
-  if (!roomReady || !session?.user?.id || remoteUpdateRef.current) return;
+function makeRoomCommandId() {
+  try { return window.crypto?.randomUUID?.() || `pw-${Date.now()}-${Math.random().toString(36).slice(2)}`; }
+  catch { return `pw-${Date.now()}-${Math.random().toString(36).slice(2)}`; }
+}
 
-  const { error } = await supabase
-    .from('pw_room')
-    .update({
-      current_video_id: track?.id || null,
-      playback_position: 0,
-      is_playing: Boolean(shouldPlay),
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', ROOM_ID);
-
+async function publishRoomCommand(track, position, shouldPlay, commandType) {
+  if (!session?.user?.id || !roomReady) return;
+  const { data, error } = await supabase.rpc('pw_publish_room_command', {
+    p_room_id: ROOM_ID,
+    p_video_id: track?.id || null,
+    p_position: Math.max(0, Number(position) || 0),
+    p_is_playing: Boolean(shouldPlay),
+    p_command_type: commandType,
+    p_command_id: makeRoomCommandId(),
+  });
   if (error) {
-    console.error('Could not sync PurpleWave playback:', error.message);
+    console.error(`Could not sync PurpleWave ${commandType}:`, error.message);
     setToast('Could not sync with Cuttu');
+    return;
   }
+  const row = Array.isArray(data) ? data[0] : data;
+  if (row?.command_seq != null) lastRoomCommandSeqRef.current = Math.max(lastRoomCommandSeqRef.current, Number(row.command_seq));
 }
 
-function sendYouTubeCommand(command, args = []) {
-  const frame = playerRef.current;
-  if (!frame?.contentWindow) return;
-
-  frame.contentWindow.postMessage(
-    JSON.stringify({ event: 'command', func: command, args }),
-    'https://www.youtube-nocookie.com'
-  );
+async function publishRoomState(track, shouldPlay, commandType = 'playback') {
+  if (!session?.user?.id) return;
+  const position = track?.id === current?.id && youtubePlayerRef.current
+    ? Number(youtubePlayerRef.current.getCurrentTime?.() || 0) : 0;
+  if (playbackMode === 'personal') {
+    const { error } = await supabase.from('pw_personal_playback').upsert({
+      user_id: session.user.id, current_video_id: track?.id || null,
+      title: track?.title || null, artist: track?.artist || null,
+      thumbnail: track?.thumbnail || (track?.id ? thumb(track.id) : null),
+      playback_position: position, is_playing: Boolean(shouldPlay), updated_at: new Date().toISOString()
+    }, { onConflict: 'user_id' });
+    if (error) { console.error('Could not save personal playback:', error.message); setToast('Could not save personal playback'); }
+    return;
+  }
+  await publishRoomCommand(track, position, shouldPlay, commandType);
 }
 
-const handleYouTubeFrameLoad = () => {
-  if (playing) {
-    sendYouTubeCommand('playVideo');
+function sendYouTubeCommand(command) {
+  const player = youtubePlayerRef.current;
+  if (!player) return;
+  if (command === 'playVideo') player.playVideo?.();
+  if (command === 'pauseVideo') player.pauseVideo?.();
+}
+
+// Load YouTube's official IFrame Player API and create one player per device.
+useEffect(() => {
+  if (!session) return;
+
+  const createPlayer = () => {
+    if (!window.YT?.Player || !playerRef.current || youtubePlayerRef.current) return;
+    youtubePlayerRef.current = new window.YT.Player('purplewave-youtube-player', {
+      videoId: current?.id || demoTracks[0].id,
+      playerVars: {
+        enablejsapi: 1,
+        origin: window.location.origin,
+        playsinline: 1,
+        rel: 0,
+      },
+      events: {
+        onReady: (event) => {
+          setPlayerReady(true);
+          setPlayerError('');
+          event.target.setVolume(muted ? 0 : volume);
+          // Load a preview only. Mobile browsers require a fresh tap to start audio.
+          if (current?.id) event.target.cueVideoById({ videoId: current.id, startSeconds: Math.max(0, Number(playbackPosition) || 0) });
+        },
+        onStateChange: (event) => {
+          if (event.data === window.YT.PlayerState.PLAYING) {
+            setPlaying(true);
+            setNeedsUserPlay(false);
+            setPlayerError('');
+          }
+          if (event.data === window.YT.PlayerState.PAUSED || event.data === window.YT.PlayerState.ENDED) setPlaying(false);
+        },
+        onError: (event) => {
+          const messages = {
+            2: 'This YouTube video ID is invalid.',
+            5: 'YouTube could not play this video in the embedded player.',
+            100: 'This video is unavailable, private, or has been removed.',
+            101: 'The video owner does not allow playback on other websites.',
+            150: 'The video owner does not allow playback on other websites.'
+          };
+          const message = messages[event.data] || `YouTube player error (${event.data}).`;
+          setPlayerError(message);
+          setNeedsUserPlay(false);
+          console.error('YouTube player error:', event.data, message);
+        },
+      },
+    });
+  };
+
+  if (window.YT?.Player) {
+    createPlayer();
   } else {
-    sendYouTubeCommand('pauseVideo');
+    let script = document.querySelector('script[data-purplewave-youtube-api]');
+    if (!script) {
+      script = document.createElement('script');
+      script.src = 'https://www.youtube.com/iframe_api';
+      script.async = true;
+      script.dataset.purplewaveYoutubeApi = 'true';
+      document.head.appendChild(script);
+    }
+    const previousReady = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      previousReady?.();
+      createPlayer();
+    };
   }
-};
+
+  return () => {
+    youtubePlayerRef.current?.destroy?.();
+    youtubePlayerRef.current = null;
+    lastLoadedVideoRef.current = null;
+    setPlayerReady(false);
+  };
+}, [Boolean(session)]);
+
+// Load a changed track. Remote playback may need one local tap on mobile.
+useEffect(() => {
+  const player = youtubePlayerRef.current;
+  if (!playerReady || !player || !current?.id) return;
+  if (lastLoadedVideoRef.current === current.id) return;
+
+  const startSeconds = Math.max(0, Number(playbackPosition) || 0);
+  lastLoadedVideoRef.current = current.id;
+  setPlayerError('');
+  if (playing && typeof player.loadVideoById === 'function') {
+    player.loadVideoById({ videoId: current.id, startSeconds });
+    setNeedsUserPlay(true);
+  } else if (typeof player.cueVideoById === 'function') {
+    player.cueVideoById({ videoId: current.id, startSeconds });
+    setNeedsUserPlay(false);
+  }
+}, [playerReady, current?.id, playbackPosition, playing]);
+
+// Apply a remote seek even when this device already has the same YouTube video loaded.
+// This uses the official IFrame API and does not alter or hide the YouTube player.
+useEffect(() => {
+  if (!remoteSeekRequest || !playerReady || !youtubePlayerRef.current) return;
+  if (remoteSeekRequest.videoId !== current?.id) return;
+
+  const player = youtubePlayerRef.current;
+  if (lastLoadedVideoRef.current === remoteSeekRequest.videoId) {
+    player.seekTo?.(Math.max(0, Number(remoteSeekRequest.position) || 0), true);
+  }
+  setRemoteSeekRequest(null);
+}, [remoteSeekRequest, playerReady, current?.id]);
+
+// Keep remote play/pause changes in sync. A blocked mobile autoplay shows a tap-to-start prompt.
+useEffect(() => {
+  const player = youtubePlayerRef.current;
+  if (!playerReady || !player || !current?.id) return;
+  if (playing) {
+    player.playVideo?.();
+    if (player.getPlayerState?.() !== window.YT?.PlayerState?.PLAYING) setNeedsUserPlay(true);
+  } else {
+    player.pauseVideo?.();
+    setNeedsUserPlay(false);
+  }
+}, [playerReady, playing, current?.id]);
+
+// Keep the local time display fresh without writing to the database every second.
+useEffect(() => {
+  const timer = window.setInterval(() => {
+    const player = youtubePlayerRef.current;
+    if (player?.getCurrentTime) setCurrentTime(player.getCurrentTime() || 0);
+    if (player?.getDuration) setTrackDuration(player.getDuration() || 0);
+  }, 500);
+  return () => window.clearInterval(timer);
+}, []);
+
+
+useEffect(() => {
+  youtubePlayerRef.current?.setVolume?.(muted ? 0 : volume);
+}, [muted, volume]);
 
 const handleLogin = async (e) => {
   e.preventDefault();
@@ -193,31 +478,100 @@ const handleLogin = async (e) => {
 const handleLogout = async () => {
   await supabase.auth.signOut();
 };
-  const [tracks] = useState(demoTracks);
-  const [current, setCurrent] = useState(demoTracks[0]);
-  const [playing, setPlaying] = useState(false);
-  const [query, setQuery] = useState('');
-  const [results, setResults] = useState([]);
-  const [searching, setSearching] = useState(false);
-  const [error, setError] = useState('');
-  const [liked, setLiked] = useState(() => readStore('pw-liked', []));
-  const [recent, setRecent] = useState(() => readStore('pw-recent', []));
-  const [playlists, setPlaylists] = useState(() => readStore('pw-playlists', [{ id: 'mix', name: 'My Playlist', ids: [] }]));
-  const [activeView, setActiveView] = useState('Home');
-  const [queueOpen, setQueueOpen] = useState(false);
-  const [queue, setQueue] = useState([]);
-  const [shuffle, setShuffle] = useState(false);
-  const [repeat, setRepeat] = useState(false);
-  const [muted, setMuted] = useState(false);
-  const [volume, setVolume] = useState(70);
-  const [mobileNav, setMobileNav] = useState(false);
-  const [playerExpanded, setPlayerExpanded] = useState(false);
-  const [toast, setToast] = useState('');
-  const [roomStatus, setRoomStatus] = useState('Connecting room...');
-  const [roomReady, setRoomReady] = useState(false);
-  const remoteUpdateRef = useRef(false);
-  const playerRef = useRef(null);
-  const apiKey = import.meta.env.VITE_YOUTUBE_API_KEY;
+// Load this account's private preferences and favourites from Supabase.
+useEffect(() => {
+  if (!session?.user?.id || !ALLOWED_USER_IDS.includes(session.user.id)) return;
+  let cancelled = false;
+  const loadAccountData = async () => {
+    setPreferencesReady(false);
+    const [prefsResult, favoritesResult] = await Promise.all([
+      supabase.from('pw_user_preferences').select('playback_mode, share_activity').eq('user_id', session.user.id).maybeSingle(),
+      supabase.from('pw_favorites').select('video_id, title, artist, thumbnail').eq('user_id', session.user.id).order('created_at', { ascending: false })
+    ]);
+    if (cancelled) return;
+    if (prefsResult.error) console.error('Could not load PurpleWave preferences:', prefsResult.error.message);
+    if (prefsResult.data) {
+      setPlaybackMode(prefsResult.data.playback_mode || 'together');
+      setShareActivity(prefsResult.data.share_activity ?? true);
+    }
+    if (favoritesResult.error) console.error('Could not load favourites:', favoritesResult.error.message);
+    else setLiked((favoritesResult.data || []).map(row => ({ id: row.video_id, title: row.title, artist: row.artist || '', duration: 'YouTube', thumbnail: row.thumbnail || thumb(row.video_id) })));
+    setPreferencesReady(true);
+  };
+  loadAccountData();
+  return () => { cancelled = true; };
+}, [session?.user?.id]);
+
+async function savePreferences(next = {}) {
+  if (!session?.user?.id) return;
+  const values = {
+    user_id: session.user.id,
+    playback_mode: next.playback_mode ?? playbackMode,
+    share_activity: next.share_activity ?? shareActivity,
+    updated_at: new Date().toISOString()
+  };
+  const { error } = await supabase.from('pw_user_preferences').upsert(values, { onConflict: 'user_id' });
+  if (error) { console.error('Could not save preferences:', error.message); setToast('Could not save your settings'); return false; }
+  return true;
+}
+
+async function changePlaybackMode(mode) {
+  if (mode === playbackMode) return;
+  const ok = await savePreferences({ playback_mode: mode });
+  if (!ok) return;
+  setPlaybackMode(mode);
+  if (mode === 'personal' && session?.user?.id) {
+    const { data, error } = await supabase.from('pw_personal_playback').select('*').eq('user_id', session.user.id).maybeSingle();
+    if (error) console.error('Could not load personal playback:', error.message);
+    if (data?.current_video_id) {
+      setCurrent({ id: data.current_video_id, title: data.title || 'Saved song', artist: data.artist || '', duration: 'YouTube', thumbnail: data.thumbnail || thumb(data.current_video_id) });
+      setPlaybackPosition(Number(data.playback_position) || 0);
+      setPlaying(Boolean(data.is_playing));
+    } else {
+      setPlaying(false);
+      setPlaybackPosition(0);
+    }
+  } else if (mode === 'together') {
+    const { data, error } = await supabase.from('pw_room').select('*').eq('id', ROOM_ID).maybeSingle();
+    if (error) console.error('Could not reload Together Room:', error.message);
+    if (data?.current_video_id) {
+      const found = [...demoTracks, ...results].find(t => t.id === data.current_video_id);
+
+      // The shared room is authoritative in Together Mode. If Cuttu is
+      // currently playing, estimate the live position from the last room
+      // update rather than using this account's Personal Mode position.
+      const savedPosition = Math.max(0, Number(data.playback_position) || 0);
+      const updatedAtMs = data.updated_at ? new Date(data.updated_at).getTime() : 0;
+      const elapsedSinceUpdate = data.is_playing && updatedAtMs
+        ? Math.max(0, (Date.now() - updatedAtMs) / 1000)
+        : 0;
+      const sharedPosition = savedPosition + elapsedSinceUpdate;
+
+      // Force the YouTube player to load the shared timestamp even when
+      // the shared video has the same ID as the previous personal video.
+      lastLoadedVideoRef.current = null;
+      setCurrent(found || {
+        id: data.current_video_id,
+        title: 'Shared YouTube song',
+        artist: 'PurpleWave Together',
+        duration: 'YouTube'
+      });
+      setPlaybackPosition(sharedPosition);
+      setPlaying(Boolean(data.is_playing));
+    } else {
+      lastLoadedVideoRef.current = null;
+      setPlaying(false);
+      setPlaybackPosition(0);
+    }
+  }
+  setToast(mode === 'together' ? 'Together Mode enabled' : 'Personal Mode enabled');
+}
+
+async function changeActivityPrivacy(share) {
+  const ok = await savePreferences({ share_activity: share });
+  if (ok) { setShareActivity(share); setToast(share ? 'Listening activity is shared' : 'Listening activity is private'); }
+}
+
 useEffect(() => {
   const checkSupabase = async () => {
     try {
@@ -241,9 +595,45 @@ useEffect(() => {
 
   checkSupabase();
 }, []);
-  useEffect(() => localStorage.setItem('pw-liked', JSON.stringify(liked)), [liked]);
   useEffect(() => localStorage.setItem('pw-recent', JSON.stringify(recent)), [recent]);
   useEffect(() => localStorage.setItem('pw-playlists', JSON.stringify(playlists)), [playlists]);
+
+  // Keep the latest state in a ref so the recovery timer itself stays alive.
+  useEffect(() => {
+    recoveryStateRef.current = { current, playing, activeView, queue, currentTime, playbackPosition };
+  });
+
+  // Keep a small recovery snapshot so Android tab discard/reload does not
+  // send the user back to the default screen or forget the selected track.
+  useEffect(() => {
+    const saveSnapshot = () => {
+      const state = recoveryStateRef.current;
+      const livePosition = Number(youtubePlayerRef.current?.getCurrentTime?.());
+      const fallbackPosition = state.currentTime || state.playbackPosition || 0;
+      const position = Number.isFinite(livePosition) && livePosition >= 0 ? livePosition : fallbackPosition;
+      try {
+        localStorage.setItem(APP_SNAPSHOT_KEY, JSON.stringify({
+          current: state.current, playing: state.playing, activeView: state.activeView,
+          queue: state.queue, position, savedAt: Date.now()
+        }));
+      } catch (error) { console.warn('Could not save PurpleWave recovery state:', error); }
+    };
+    const onVisibilityChange = () => { if (document.visibilityState === 'hidden') saveSnapshot(); };
+    window.addEventListener('pagehide', saveSnapshot);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    const timer = window.setInterval(saveSnapshot, 2000);
+    return () => { saveSnapshot(); window.removeEventListener('pagehide', saveSnapshot); document.removeEventListener('visibilitychange', onVisibilityChange); window.clearInterval(timer); };
+  }, []);
+
+  // A restored tab may have lost its YouTube iframe while Android was locked.
+  // Never force background autoplay; offer a user-gesture resume instead.
+  useEffect(() => {
+    const onPageShow = () => {
+      if (playing) setNeedsUserPlay(true);
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, [playing]);
 
   useEffect(() => {
     const onKey = e => {
@@ -262,6 +652,12 @@ useEffect(() => {
   }, [current?.id]);
 
   useEffect(() => {
+    if (!session?.user?.id || !current?.id || !preferencesReady) return;
+    supabase.from('pw_listening_history').insert({ user_id: session.user.id, video_id: current.id, title: current.title, artist: current.artist || '', thumbnail: current.thumbnail || thumb(current.id) })
+      .then(({ error }) => { if (error) console.error('Could not save listening history:', error.message); });
+  }, [current?.id, session?.user?.id, preferencesReady]);
+
+  useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(''), 2200);
     return () => clearTimeout(timer);
@@ -275,23 +671,79 @@ useEffect(() => {
   }, [activeView, liked, recent, tracks]);
 
   function playTrack(track) {
+    setPlaybackPosition(0);
     setCurrent(track);
+    setCurrentTime(0);
+    setPlayerError('');
     setPlaying(true);
-    publishRoomState(track, true);
+    // Start from the actual tap handler; this is important on iOS and Android.
+    const player = youtubePlayerRef.current;
+    if (playerReady && player && typeof player.loadVideoById === 'function') {
+      lastLoadedVideoRef.current = track.id;
+      player.loadVideoById({ videoId: track.id, startSeconds: 0 });
+      setNeedsUserPlay(false);
+    } else {
+      setNeedsUserPlay(true);
+    }
+    publishRoomState(track, true, 'track');
     setQueue(prev => prev.length ? prev : tracks.filter(t => t.id !== track.id));
     setPlayerExpanded(false);
   }
   function togglePlay() {
     if (!current) return;
     const nextPlaying = !playing;
+    const player = youtubePlayerRef.current;
+    // Keep the command inside the real button click, not only in a React effect.
+    if (nextPlaying) {
+      if (playerReady && player) {
+        if (lastLoadedVideoRef.current !== current.id) {
+          lastLoadedVideoRef.current = current.id;
+          player.loadVideoById?.({ videoId: current.id, startSeconds: Math.max(0, currentTime || playbackPosition || 0) });
+          setNeedsUserPlay(false);
+        } else {
+          player.playVideo?.();
+        }
+        setNeedsUserPlay(false);
+      } else {
+        setNeedsUserPlay(true);
+      }
+    } else {
+      player?.pauseVideo?.();
+      setNeedsUserPlay(false);
+    }
     setPlaying(nextPlaying);
-    publishRoomState(current, nextPlaying);
+    publishRoomState(current, nextPlaying, 'play_pause');
   }
-  useEffect(() => {
-    if (!current?.id) return;
-    if (playing) sendYouTubeCommand('playVideo');
-    else sendYouTubeCommand('pauseVideo');
-  }, [playing, current?.id]);
+  function startRemotePlayback() {
+    const player = youtubePlayerRef.current;
+    if (!player || !current?.id) return;
+    // This function is called directly from the visible button click.
+    if (lastLoadedVideoRef.current !== current.id) {
+      lastLoadedVideoRef.current = current.id;
+      player.loadVideoById?.({ videoId: current.id, startSeconds: Math.max(0, Number(playbackPosition) || 0) });
+    } else {
+      player.playVideo?.();
+    }
+    setNeedsUserPlay(false);
+    setPlaying(true);
+  }
+  function seekToPosition(value) {
+    const seconds = Math.max(0, Number(value) || 0);
+    setCurrentTime(seconds);
+    youtubePlayerRef.current?.seekTo?.(seconds, true);
+  }
+
+  async function publishSeekPosition(value) {
+    const seconds = Math.max(0, Number(value) || 0);
+    if (!session?.user?.id) return;
+    if (playbackMode === 'personal') {
+      const { error } = await supabase.from('pw_personal_playback').upsert({ user_id: session.user.id, current_video_id: current?.id || null, title: current?.title || null, artist: current?.artist || null, thumbnail: current?.thumbnail || (current?.id ? thumb(current.id) : null), playback_position: seconds, is_playing: playing, updated_at: new Date().toISOString() }, { onConflict: 'user_id' });
+      if (error) console.error('Could not save personal seek position:', error.message);
+      return;
+    }
+    if (!roomReady) return;
+    await publishRoomCommand(current, seconds, playing, 'seek');
+  }
 
   function nextTrack() {
     const source = queue.length ? queue : tracks;
@@ -304,9 +756,16 @@ useEffect(() => {
     const index = source.findIndex(t => t.id === current?.id);
     playTrack(source[(index - 1 + source.length) % source.length] || tracks[0]);
   }
-  function toggleLike(track) {
-    setLiked(prev => prev.some(t => t.id === track.id) ? prev.filter(t => t.id !== track.id) : [track, ...prev]);
-    setToast(liked.some(t => t.id === track.id) ? 'Removed from Liked Songs' : 'Added to Liked Songs');
+  async function toggleLike(track) {
+    if (!session?.user?.id) return;
+    const alreadyLiked = liked.some(t => t.id === track.id);
+    const request = alreadyLiked
+      ? supabase.from('pw_favorites').delete().eq('user_id', session.user.id).eq('video_id', track.id)
+      : supabase.from('pw_favorites').upsert({ user_id: session.user.id, video_id: track.id, title: track.title, artist: track.artist || '', thumbnail: track.thumbnail || thumb(track.id) }, { onConflict: 'user_id,video_id' });
+    const { error } = await request;
+    if (error) { console.error('Could not update favourites:', error.message); setToast('Could not update favourites'); return; }
+    setLiked(prev => alreadyLiked ? prev.filter(t => t.id !== track.id) : [track, ...prev]);
+    setToast(alreadyLiked ? 'Removed from Liked Songs' : 'Added to Liked Songs');
   }
   function addToQueue(track) {
     setQueue(prev => [...prev.filter(t => t.id !== track.id), track]);
@@ -401,10 +860,18 @@ if (!session) {
           <button className="icon-button mobile-menu" onClick={() => setMobileNav(true)}><Menu/></button>
           <div className="top-greeting"><span>YOUR PERSONAL MUSIC SPACE</span><strong>Good vibes, on repeat.</strong></div>
           <form className="search-box" onSubmit={searchYouTube}><Search size={18}/><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search songs, artists, albums..." /><button type="submit" disabled={searching}>{searching ? '...' : 'Search'}</button></form>
-          <span style={{ fontSize: '11px', color: roomReady ? '#a77bff' : '#9c94ac', whiteSpace: 'nowrap' }}>{roomStatus}</span>
+          <span style={{ fontSize: '11px', color: roomReady ? '#a77bff' : '#9c94ac', whiteSpace: 'nowrap' }}>{playbackMode === 'personal' ? 'Personal playback' : roomStatus}</span>
           <div className="avatar">PW</div>
           <button onClick={handleLogout} className="sign-out-button">Sign Out</button>
+          <button className="sign-out-button" onClick={() => setSettingsOpen(v => !v)}>Settings</button>
         </header>
+
+        {settingsOpen && <section className="pw-settings-panel">
+          <div className="pw-settings-heading"><div><span className="eyebrow">YOUR LISTENING SPACE</span><h2>Playback & privacy</h2></div><button className="icon-button" onClick={() => setSettingsOpen(false)} aria-label="Close settings"><X size={18}/></button></div>
+          <div className="pw-setting-row"><div><strong>Listening mode</strong><span>Together shares playback with Cuttu. Personal keeps your playback separate.</span></div><div className="pw-mode-buttons"><button className={playbackMode === 'together' ? 'active' : ''} onClick={() => changePlaybackMode('together')}>Together</button><button className={playbackMode === 'personal' ? 'active' : ''} onClick={() => changePlaybackMode('personal')}>Personal</button></div></div>
+          <div className="pw-setting-row"><div><strong>Share listening activity</strong><span>{shareActivity ? 'Allow PurpleWave to show your current song when listening presence is added.' : 'Keep your current song hidden from shared listening presence.'}</span></div><button className={`pw-toggle ${shareActivity ? 'on' : ''}`} role="switch" aria-checked={shareActivity} onClick={() => changeActivityPrivacy(!shareActivity)}><span/></button></div>
+          <p className="pw-settings-note">Your favourites and listening history are stored in your own account. This privacy choice will be respected when shared listening presence is enabled.</p>
+        </section>}
 
         <div className="content-scroll">
           {activeView === 'Home' || activeView === 'Explore' ? <>
@@ -427,14 +894,59 @@ if (!session) {
 
       {queueOpen && <div className="queue-panel"><div className="queue-header"><strong>Up next</strong><button className="icon-button" onClick={() => setQueueOpen(false)}><X/></button></div><div className="now-playing-label">NOW PLAYING</div>{current && <div className="queue-current"><img src={thumb(current.id)} alt=""/><div><strong>{current.title}</strong><span>{current.artist}</span></div></div>}<div className="now-playing-label">NEXT IN QUEUE</div>{queue.map(t=><button className="queue-item" key={t.id} onClick={() => playTrack(t)}><img src={thumb(t.id)} alt=""/><span>{t.title}<small>{t.artist}</small></span><Play size={15}/></button>)}</div>}
 
+      <section
+        ref={youtubeDockRef}
+        className={`youtube-player-panel ${videoDisplayMode} ${youtubeDock.hidden ? `dock-hidden dock-hidden-${youtubeDock.side}` : ''}`}
+        aria-label="YouTube player"
+        style={youtubeDock.left !== null && youtubeDock.top !== null ? { left: `${youtubeDock.left}px`, top: `${youtubeDock.top}px`, right: 'auto', bottom: 'auto' } : undefined}
+        onPointerMove={moveYoutubeDock}
+        onPointerUp={endYoutubeDockDrag}
+        onPointerCancel={endYoutubeDockDrag}
+      >
+        <button
+          type="button"
+          className={`youtube-dock-handle ${youtubeDock.hidden ? 'is-edge-handle' : ''}`}
+          aria-label={youtubeDock.hidden ? 'Bring YouTube player back' : 'Drag YouTube player'}
+          title={youtubeDock.hidden ? 'Drag to bring player back' : 'Drag to move player'}
+          onPointerDown={beginYoutubeDockDrag}
+          onClick={() => { if (youtubeDock.hidden) setYoutubeDock(prev => ({ ...prev, hidden: false })); }}
+        >
+          <span />
+        </button>
+        <div className="youtube-player-heading">
+          <span>{videoDisplayMode === 'compact' ? 'COMPACT PLAYER' : 'WATCH VIDEO'}</span>
+          <div className="youtube-view-switch">
+            <button className={videoDisplayMode === 'compact' ? 'active' : ''} onClick={() => setVideoDisplayMode('compact')}>Compact</button>
+            <button className={videoDisplayMode === 'watch' ? 'active' : ''} onClick={() => setVideoDisplayMode('watch')}>Watch video</button>
+          </div>
+        </div>
+        <div className="youtube-embed" aria-label="Official YouTube video player"><div ref={playerRef} id="purplewave-youtube-player" /></div>
+        {playerError && <div className="youtube-player-message error" role="status">
+          <span>{playerError}</span>
+          {current?.id && <a href={`https://www.youtube.com/watch?v=${encodeURIComponent(current.id)}`} target="_blank" rel="noreferrer">Open in YouTube</a>}
+        </div>}
+        {!playerError && needsUserPlay && playing && <div className="youtube-player-message" role="status">
+          <span>Tap to start playback on this device.</span>
+          <button onClick={startRemotePlayback}>Tap to play</button>
+        </div>}
+      </section>
+
       <div className={`player-bar ${playerExpanded ? 'expanded' : ''}`}>
         <div className="player-track" onClick={() => setPlayerExpanded(v => !v)}><img src={current ? thumb(current.id) : ''} alt=""/><div><strong>{current?.title || 'Choose a track'}</strong><span>{current?.artist || 'Your music is waiting'}</span></div><button className={`icon-button like-button ${liked.some(t => t.id === current?.id) ? 'liked' : ''}`} onClick={e => { e.stopPropagation(); current && toggleLike(current); }}><Heart size={18} fill={liked.some(t => t.id === current?.id) ? 'currentColor' : 'none'}/></button></div>
-        <div className="player-controls"><div className="control-buttons"><button className={`icon-button ${shuffle ? 'control-active' : ''}`} onClick={() => setShuffle(v => !v)}><Shuffle size={16}/></button><button className="icon-button" onClick={previousTrack}><SkipBack size={19} fill="currentColor"/></button><button className="play-button" onClick={togglePlay}>{playing ? <Pause size={19} fill="currentColor"/> : <Play size={19} fill="currentColor"/>}</button><button className="icon-button" onClick={nextTrack}><SkipForward size={19} fill="currentColor"/></button><button className={`icon-button ${repeat ? 'control-active' : ''}`} onClick={() => setRepeat(v => !v)}><Repeat size={16}/></button></div><div className="progress-line"><span>0:00</span><div className="progress-track"><i/></div><span>{current?.duration || '0:00'}</span></div></div>
+        <div className="player-controls"><div className="control-buttons"><button className={`icon-button ${shuffle ? 'control-active' : ''}`} onClick={() => setShuffle(v => !v)}><Shuffle size={16}/></button><button className="icon-button" onClick={previousTrack}><SkipBack size={19} fill="currentColor"/></button><button className="play-button" onClick={togglePlay}>{playing ? <Pause size={19} fill="currentColor"/> : <Play size={19} fill="currentColor"/>}</button><button className="icon-button" onClick={nextTrack}><SkipForward size={19} fill="currentColor"/></button><button className={`icon-button ${repeat ? 'control-active' : ''}`} onClick={() => setRepeat(v => !v)}><Repeat size={16}/></button></div><div className="progress-line"><span>{formatTime(currentTime)}</span><input className="seek-slider" aria-label="Seek song" type="range" min="0" max={Math.max(1, trackDuration || parseDuration(current?.duration) || 1)} step="1" value={Math.min(currentTime, Math.max(1, trackDuration || parseDuration(current?.duration) || 1))} onChange={e => seekToPosition(e.target.value)} onPointerUp={e => publishSeekPosition(e.currentTarget.value)} /><span>{formatTime(trackDuration || parseDuration(current?.duration))}</span></div></div>
         <div className="player-extras"><button className={`icon-button ${queueOpen ? 'control-active' : ''}`} onClick={() => setQueueOpen(v => !v)}><ListMusic size={19}/></button><button className="icon-button" onClick={() => setMuted(v => !v)}>{muted ? <VolumeX size={18}/> : <Volume2 size={18}/>}</button><input aria-label="Volume" type="range" min="0" max="100" value={muted ? 0 : volume} onChange={e => { setVolume(Number(e.target.value)); setMuted(false); }}/><span className="youtube-mark"><Youtube size={18}/></span></div>
       </div>
 
-      {playerExpanded && <div className="mobile-player-overlay"><button className="icon-button close-expanded" onClick={() => setPlayerExpanded(false)}><X/></button><span className="eyebrow">NOW PLAYING</span><img className="expanded-art" src={current ? thumb(current.id) : ''} alt=""/><h2>{current?.title}</h2><p>{current?.artist}</p><div className="expanded-controls"><button className="icon-button" onClick={previousTrack}><SkipBack/></button><button className="play-button" onClick={togglePlay}>{playing ? <Pause fill="currentColor"/> : <Play fill="currentColor"/>}</button><button className="icon-button" onClick={nextTrack}><SkipForward/></button></div><p className="embed-note">Playback opens in the embedded YouTube player area below.</p></div>}
-      <div className="youtube-embed" aria-label="YouTube playback"><iframe ref={playerRef} title="YouTube music player" onLoad={handleYouTubeFrameLoad} src={`https://www.youtube-nocookie.com/embed/${current?.id || demoTracks[0].id}?autoplay=0&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`} allow="autoplay; encrypted-media; picture-in-picture" referrerPolicy="strict-origin-when-cross-origin" allowFullScreen /></div>
+      {playerExpanded && <div className="mobile-player-overlay">
+        <button className="icon-button close-expanded" onClick={() => setPlayerExpanded(false)}><X/></button>
+        <span className="eyebrow">NOW PLAYING</span>
+        <img className="expanded-art" src={current ? thumb(current.id) : ''} alt=""/>
+        <h2>{current?.title}</h2><p>{current?.artist}</p>
+        <div className="expanded-progress"><span>{formatTime(currentTime)}</span><input className="seek-slider" aria-label="Seek song" type="range" min="0" max={Math.max(1, trackDuration || parseDuration(current?.duration) || 1)} step="1" value={Math.min(currentTime, Math.max(1, trackDuration || parseDuration(current?.duration) || 1))} onChange={e => seekToPosition(e.target.value)} onPointerUp={e => publishSeekPosition(e.currentTarget.value)}/><span>{formatTime(trackDuration || parseDuration(current?.duration))}</span></div>
+        <div className="expanded-controls"><button className={`icon-button ${shuffle ? 'control-active' : ''}`} onClick={() => setShuffle(v => !v)}><Shuffle/></button><button className="icon-button" onClick={previousTrack}><SkipBack/></button><button className="play-button" onClick={togglePlay}>{playing ? <Pause fill="currentColor"/> : <Play fill="currentColor"/>}</button><button className="icon-button" onClick={nextTrack}><SkipForward/></button><button className={`icon-button ${repeat ? 'control-active' : ''}`} onClick={() => setRepeat(v => !v)}><Repeat/></button></div>
+        <div className="expanded-volume"><Volume2 size={17}/><input aria-label="Volume" type="range" min="0" max="100" value={muted ? 0 : volume} onChange={e => { setVolume(Number(e.target.value)); setMuted(false); }}/></div>
+        <p className="embed-note">Use the visible YouTube player panel to watch the video or keep it compact.</p>
+      </div>}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );
