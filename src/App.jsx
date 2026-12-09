@@ -91,6 +91,10 @@ const [loginError, setLoginError] = useState('');
   const lastRoomCommandSeqRef = useRef(-1);
   const lastAppliedRoomPlaybackSeqRef = useRef(-1);
   const lastAuthoritativeRoomCommandSeqRef = useRef(-1);
+  const roomPlaybackIntentSeqRef = useRef(0);
+  const roomPlaybackNeedsReconcileRef = useRef(false);
+  const roomCommandQueueRef = useRef(Promise.resolve());
+  const roomCommandGenerationRef = useRef(0);
   const authoritativeTogetherStateReadyRef = useRef(false);
   const roomPlaybackCommandRef = useRef(null);
   const roomControllerIdRef = useRef(null);
@@ -98,9 +102,52 @@ const [loginError, setLoginError] = useState('');
   const handleTrackEndedRef = useRef(null);
   const playbackModeRef = useRef(playbackMode);
   playbackModeRef.current = playbackMode;
+  const sessionUserIdRef = useRef(session?.user?.id);
+  sessionUserIdRef.current = session?.user?.id;
   roomControllerIdRef.current = roomControllerId;
   const apiKey = import.meta.env.VITE_YOUTUBE_API_KEY;
   const preferencesReadyForSession = Boolean(session?.user?.id && preferencesReady && preferencesUserId === session.user.id);
+
+function applyRoomPlaybackState(row, sequence, commandId) {
+  roomPlaybackNeedsReconcileRef.current = false;
+  lastAppliedRoomPlaybackSeqRef.current = Math.max(
+    lastAppliedRoomPlaybackSeqRef.current,
+    sequence
+  );
+  roomPlaybackCommandRef.current = {
+    videoId: row.current_video_id || null,
+    commandSeq: sequence,
+    commandId,
+  };
+
+  if (row.current_video_id) {
+    const knownTrack = [...demoTracks, ...results].find(
+      (track) => track.id === row.current_video_id
+    );
+    setCurrent(knownTrack || {
+      id: row.current_video_id,
+      title: 'Shared YouTube song',
+      artist: 'PurpleWave Together',
+      duration: 'YouTube',
+    });
+  }
+
+  const savedPosition = Math.max(0, Number(row.playback_position) || 0);
+  const updatedAtMs = row.updated_at ? new Date(row.updated_at).getTime() : 0;
+  const elapsedSinceUpdate = row.is_playing && updatedAtMs
+    ? Math.max(0, (Date.now() - updatedAtMs) / 1000)
+    : 0;
+  const targetPosition = savedPosition + elapsedSinceUpdate;
+  setPlaybackPosition(targetPosition);
+  if (row.current_video_id) {
+    setRemoteSeekRequest({
+      videoId: row.current_video_id,
+      position: targetPosition,
+      eventId: commandId,
+    });
+  }
+  setPlaying(Boolean(row.is_playing));
+}
 
 
 const clampDockPosition = (left, top) => {
@@ -219,7 +266,9 @@ useEffect(() => {
     // roll controller ownership backwards.
     const incomingSeq = Number(row.command_seq ?? 0);
     if (!Number.isFinite(incomingSeq) || incomingSeq < lastRoomCommandSeqRef.current) return false;
-    const shouldApplyPlayback = incomingSeq > lastAppliedRoomPlaybackSeqRef.current;
+    const shouldApplyPlayback =
+      incomingSeq > lastAppliedRoomPlaybackSeqRef.current ||
+      roomPlaybackNeedsReconcileRef.current;
     lastRoomCommandSeqRef.current = Math.max(lastRoomCommandSeqRef.current, incomingSeq);
     lastAuthoritativeRoomCommandSeqRef.current = Math.max(
       lastAuthoritativeRoomCommandSeqRef.current,
@@ -236,42 +285,8 @@ useEffect(() => {
       setRoomStatus('Together room connected');
       return true;
     }
-    lastAppliedRoomPlaybackSeqRef.current = incomingSeq;
-
     const commandId = row.command_id || `${incomingSeq}-${row.updated_at || ''}`;
-    roomPlaybackCommandRef.current = {
-      videoId: row.current_video_id || null,
-      commandSeq: incomingSeq,
-      commandId,
-    };
-
-    if (row.current_video_id) {
-      const knownTrack = [...demoTracks, ...results].find(
-        (track) => track.id === row.current_video_id
-      );
-      setCurrent(knownTrack || {
-        id: row.current_video_id,
-        title: 'Shared YouTube song',
-        artist: 'PurpleWave Together',
-        duration: 'YouTube',
-      });
-    }
-
-    const savedPosition = Math.max(0, Number(row.playback_position) || 0);
-    const updatedAtMs = row.updated_at ? new Date(row.updated_at).getTime() : 0;
-    const elapsedSinceUpdate = row.is_playing && updatedAtMs
-      ? Math.max(0, (Date.now() - updatedAtMs) / 1000)
-      : 0;
-    const targetPosition = savedPosition + elapsedSinceUpdate;
-    setPlaybackPosition(targetPosition);
-    if (row.current_video_id) {
-      setRemoteSeekRequest({
-        videoId: row.current_video_id,
-        position: targetPosition,
-        eventId: commandId,
-      });
-    }
-    setPlaying(Boolean(row.is_playing));
+    applyRoomPlaybackState(row, incomingSeq, commandId);
     setRoomStatus('Together room connected');
     return true;
   };
@@ -298,7 +313,14 @@ useEffect(() => {
     if (data) applyRoomState(data);
     const hasAuthoritativeRoomState =
       authoritativeStateObserved && roomPlaybackCommandRef.current !== null;
-    authoritativeTogetherStateReadyRef.current = hasAuthoritativeRoomState;
+    const isInitialEmptyRoom =
+      data === null &&
+      !authoritativeStateObserved &&
+      lastRoomCommandSeqRef.current < 0 &&
+      roomPlaybackCommandRef.current === null;
+    // A successful empty SELECT is authoritative too; allow the first command
+    // to initialize the room through the existing, authorized RPC.
+    authoritativeTogetherStateReadyRef.current = hasAuthoritativeRoomState || isInitialEmptyRoom;
     setRoomReady(true);
     setRoomStatus(hasAuthoritativeRoomState ? 'Together room connected' : 'Together room is empty');
   };
@@ -338,20 +360,45 @@ function makeRoomCommandId() {
   catch { return `pw-${Date.now()}-${Math.random().toString(36).slice(2)}`; }
 }
 
-async function publishRoomCommand(track, position, shouldPlay, commandType) {
+async function publishRoomCommand(track, position, shouldPlay, commandType, localIntentSeq) {
   if (!session?.user?.id || !roomReady || playbackModeRef.current !== 'together' || !authoritativeTogetherStateReadyRef.current) return false;
   const commandId = makeRoomCommandId();
-  const { data, error } = await supabase.rpc('pw_publish_room_command', {
-    p_room_id: ROOM_ID,
-    p_video_id: track?.id || null,
-    p_position: Math.max(0, Number(position) || 0),
-    p_is_playing: Boolean(shouldPlay),
-    p_command_type: commandType,
-    p_command_id: commandId,
-  });
+  const requestingUserId = session.user.id;
+  const commandGeneration = roomCommandGenerationRef.current;
+  const request = roomCommandQueueRef.current
+    .catch(() => undefined)
+    .then(() => {
+      if (
+        commandGeneration !== roomCommandGenerationRef.current ||
+        requestingUserId !== sessionUserIdRef.current ||
+        playbackModeRef.current !== 'together' ||
+        !authoritativeTogetherStateReadyRef.current
+      ) return { skipped: true };
+
+      return supabase.rpc('pw_publish_room_command', {
+        p_room_id: ROOM_ID,
+        p_video_id: track?.id || null,
+        p_position: Math.max(0, Number(position) || 0),
+        p_is_playing: Boolean(shouldPlay),
+        p_command_type: commandType,
+        p_command_id: commandId,
+      });
+    });
+  roomCommandQueueRef.current = request.then(() => undefined, () => undefined);
+  const response = await request;
+  if (response.skipped) {
+    if (localIntentSeq === roomPlaybackIntentSeqRef.current) {
+      roomPlaybackNeedsReconcileRef.current = true;
+    }
+    return false;
+  }
+  const { data, error } = response;
   if (error) {
     console.error(`Could not sync PurpleWave ${commandType}:`, error.message);
     setToast('Could not sync with Cuttu');
+    if (localIntentSeq === roomPlaybackIntentSeqRef.current) {
+      roomPlaybackNeedsReconcileRef.current = true;
+    }
     return false;
   }
   const row = Array.isArray(data) ? data[0] : data;
@@ -366,19 +413,29 @@ async function publishRoomCommand(track, position, shouldPlay, commandType) {
     if (isCurrentResponse) {
       lastRoomCommandSeqRef.current = responseSeq;
       if (playbackModeRef.current === 'together') {
-        // This client already applied its local action before awaiting the RPC.
-        // Treat its acknowledgement as applied so a duplicate row cannot replay it.
-        lastAppliedRoomPlaybackSeqRef.current = Math.max(
-          lastAppliedRoomPlaybackSeqRef.current,
-          responseSeq
-        );
         roomControllerIdRef.current = row.command_by || null;
         setRoomControllerId(roomControllerIdRef.current);
-        roomPlaybackCommandRef.current = {
-          videoId: row.current_video_id || track?.id || null,
-          commandSeq: responseSeq,
-          commandId: row.command_id || commandId,
-        };
+        const responseCommandId = row.command_id || commandId;
+        if (
+          localIntentSeq === roomPlaybackIntentSeqRef.current &&
+          responseSeq > lastAppliedRoomPlaybackSeqRef.current
+        ) {
+          // A newer room event may have changed local playback while this RPC
+          // was pending. Reconcile the accepted latest local intent from its row.
+          applyRoomPlaybackState(row, responseSeq, responseCommandId);
+        } else {
+          // Remember the sequence so its Realtime echo cannot replay over a
+          // newer local intent that is still pending.
+          lastAppliedRoomPlaybackSeqRef.current = Math.max(
+            lastAppliedRoomPlaybackSeqRef.current,
+            responseSeq
+          );
+          roomPlaybackCommandRef.current = {
+            videoId: row.current_video_id || track?.id || null,
+            commandSeq: responseSeq,
+            commandId: responseCommandId,
+          };
+        }
       }
     }
   }
@@ -400,8 +457,14 @@ async function publishRoomState(track, shouldPlay, commandType = 'playback') {
     if (error) { console.error('Could not save personal playback:', error.message); setToast('Could not save personal playback'); }
     return;
   }
-  if (mode !== 'together' || !roomReady || !authoritativeTogetherStateReadyRef.current) return;
-  await publishRoomCommand(track, position, shouldPlay, commandType);
+  if (mode !== 'together') return;
+  const localIntentSeq = ++roomPlaybackIntentSeqRef.current;
+  if (!roomReady || !authoritativeTogetherStateReadyRef.current) {
+    roomPlaybackNeedsReconcileRef.current = true;
+    return;
+  }
+  roomPlaybackNeedsReconcileRef.current = false;
+  await publishRoomCommand(track, position, shouldPlay, commandType, localIntentSeq);
 }
 
 function sendYouTubeCommand(command) {
@@ -606,6 +669,7 @@ async function changePlaybackMode(mode) {
   const ok = await savePreferences({ playback_mode: mode });
   if (!ok) return;
 
+  roomCommandGenerationRef.current += 1;
   // Close the Together gate synchronously before React commits the mode
   // change. Any ENDED callback during the transition must not publish a
   // Personal track into the shared room.
@@ -809,8 +873,14 @@ useEffect(() => {
       if (error) console.error('Could not save personal seek position:', error.message);
       return;
     }
-    if (mode !== 'together' || !roomReady || !authoritativeTogetherStateReadyRef.current) return;
-    await publishRoomCommand(current, seconds, playing, 'seek');
+    if (mode !== 'together') return;
+    const localIntentSeq = ++roomPlaybackIntentSeqRef.current;
+    if (!roomReady || !authoritativeTogetherStateReadyRef.current) {
+      roomPlaybackNeedsReconcileRef.current = true;
+      return;
+    }
+    roomPlaybackNeedsReconcileRef.current = false;
+    await publishRoomCommand(current, seconds, playing, 'seek', localIntentSeq);
   }
 
   function nextTrack() {
