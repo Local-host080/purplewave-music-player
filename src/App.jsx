@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
+import { beginDockDrag, clampDockPosition, endDockDrag, moveDockDrag } from './youtubeDock';
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
   SkipBack, SkipForward, Shuffle, Repeat, Volume2, VolumeX, ListMusic,
@@ -90,70 +91,48 @@ const [loginError, setLoginError] = useState('');
   const apiKey = import.meta.env.VITE_YOUTUBE_API_KEY;
 
 
-const clampDockPosition = (left, top) => {
-  const panel = youtubeDockRef.current;
-  const width = panel?.offsetWidth || 252;
-  const height = panel?.offsetHeight || 170;
-  return {
-    left: Math.max(8, Math.min(window.innerWidth - width - 8, left)),
-    top: Math.max(8, Math.min(window.innerHeight - Math.min(height, window.innerHeight - 16) - 8, top)),
-  };
-};
-
 useEffect(() => {
   try { localStorage.setItem('pw-youtube-dock-v1', JSON.stringify(youtubeDock)); } catch {}
 }, [youtubeDock]);
 
+useEffect(() => {
+  const resize = () => {
+    const panel = youtubeDockRef.current;
+    if (!panel || youtubeDock.left === null || youtubeDock.top === null) return;
+    const next = clampDockPosition(youtubeDock.left, youtubeDock.top, panel.offsetWidth || 252, panel.offsetHeight || 170, window.innerWidth, window.innerHeight);
+    if (next.left !== youtubeDock.left || next.top !== youtubeDock.top) setYoutubeDock(prev => ({ ...prev, ...next }));
+  };
+  window.addEventListener('resize', resize);
+  return () => window.removeEventListener('resize', resize);
+}, [youtubeDock.left, youtubeDock.top]);
+
 function beginYoutubeDockDrag(event) {
-  if (event.button !== undefined && event.button !== 0) return;
+  if (youtubeDragRef.current || (event.button !== undefined && event.button !== 0)) return;
   event.preventDefault();
   const panel = youtubeDockRef.current;
   if (!panel) return;
   const rect = panel.getBoundingClientRect();
-  youtubeDragRef.current = {
-    pointerId: event.pointerId,
-    startX: event.clientX,
-    startY: event.clientY,
-    left: rect.left,
-    top: rect.top,
-    moved: false,
-    hiddenAtStart: youtubeDock.hidden,
-  };
+  youtubeDragRef.current = beginDockDrag(youtubeDragRef.current, event, rect, youtubeDock.hidden);
   event.currentTarget.setPointerCapture?.(event.pointerId);
 }
 
 function moveYoutubeDock(event) {
   const drag = youtubeDragRef.current;
-  if (!drag || (drag.pointerId !== undefined && event.pointerId !== drag.pointerId)) return;
-  const dx = event.clientX - drag.startX;
-  const dy = event.clientY - drag.startY;
-  if (Math.abs(dx) + Math.abs(dy) > 5) drag.moved = true;
-  if (!drag.moved) return;
   const panel = youtubeDockRef.current;
   if (!panel) return;
-  const width = panel.offsetWidth || 252;
-  const height = panel.offsetHeight || 170;
-  const left = Math.max(8, Math.min(window.innerWidth - width - 8, drag.left + dx));
-  const top = Math.max(8, Math.min(window.innerHeight - height - 8, drag.top + dy));
-  setYoutubeDock(prev => ({ ...prev, left, top, hidden: false, side: left + width / 2 < window.innerWidth / 2 ? 'left' : 'right' }));
+  const position = moveDockDrag(drag, event, { width: panel.offsetWidth || 252, height: panel.offsetHeight || 170 }, window.innerWidth, window.innerHeight);
+  if (position) setYoutubeDock(prev => ({ ...prev, ...position, hidden: false }));
 }
 
-function endYoutubeDockDrag(event) {
+function endYoutubeDockDrag(event, canceled = false) {
   const drag = youtubeDragRef.current;
   if (!drag) return;
-  const dx = event.clientX - drag.startX;
   const panel = youtubeDockRef.current;
-  const width = panel?.offsetWidth || 252;
-  if (Math.abs(dx) > 85) {
-    const side = dx < 0 ? 'left' : 'right';
-    setYoutubeDock(prev => ({ ...prev, hidden: true, side }));
-  } else if (drag.moved && panel) {
-    const rect = panel.getBoundingClientRect();
-    const side = rect.left + width / 2 < window.innerWidth / 2 ? 'left' : 'right';
-    const snappedLeft = side === 'left' ? 8 : Math.max(8, window.innerWidth - width - 8);
-    setYoutubeDock(prev => ({ ...prev, left: snappedLeft, top: Math.max(8, Math.min(window.innerHeight - panel.offsetHeight - 8, rect.top)), hidden: false, side }));
-  } else if (drag.hiddenAtStart) {
-    setYoutubeDock(prev => ({ ...prev, hidden: false }));
+  const result = endDockDrag(drag, { ...event, canceled }, panel && { ...panel.getBoundingClientRect(), width: panel.offsetWidth || 252, height: panel.offsetHeight || 170 }, window.innerWidth, window.innerHeight);
+  if (!result.matched) return;
+  if (!result.canceled) {
+    const { matched, ...dockState } = result;
+    if (Object.keys(dockState).length) setYoutubeDock(prev => ({ ...prev, ...dockState }));
   }
   youtubeDragRef.current = null;
 }
@@ -901,7 +880,8 @@ if (!session) {
         style={youtubeDock.left !== null && youtubeDock.top !== null ? { left: `${youtubeDock.left}px`, top: `${youtubeDock.top}px`, right: 'auto', bottom: 'auto' } : undefined}
         onPointerMove={moveYoutubeDock}
         onPointerUp={endYoutubeDockDrag}
-        onPointerCancel={endYoutubeDockDrag}
+        onPointerCancel={event => endYoutubeDockDrag(event, true)}
+        onLostPointerCapture={event => endYoutubeDockDrag(event, true)}
       >
         <button
           type="button"
