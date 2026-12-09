@@ -460,7 +460,12 @@ async function flushPendingRoomPlayback() {
   const published = await publishRoomCommand(
     pending.track, pending.position, pending.shouldPlay, pending.commandType, pending.localIntentSeq
   );
-  if (!published && !pendingRoomPlaybackRef.current && playbackModeRef.current === 'together') {
+  if (
+    !published &&
+    !pendingRoomPlaybackRef.current &&
+    pending.localIntentSeq === roomPlaybackIntentSeqRef.current &&
+    playbackModeRef.current === 'together'
+  ) {
     pendingRoomPlaybackRef.current = pending;
     roomPlaybackNeedsReconcileRef.current = true;
   }
