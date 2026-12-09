@@ -971,7 +971,7 @@ if (!session) {
   return (
     <div className="app-shell">
       <aside className={`sidebar ${mobileNav ? 'open' : ''}`}>
-        <div className="brand"><div className="brand-mark"><Disc3 size={23}/></div><span>Purple<span>Wave</span></span><button className="mobile-close icon-button" onClick={() => setMobileNav(false)}><X/></button></div>
+        <div className="brand"><div className="brand-mark"><Disc3 size={23}/></div><span>Purple<span>Wave</span></span><button className="mobile-close icon-button" aria-label="Close navigation" title="Close navigation" onClick={() => setMobileNav(false)}><X/></button></div>
         <div className="side-label">MENU</div>
         <nav>
           {[['Home', Home], ['Explore', Compass], ['Search', Search], ['Your Library', Library]].map(([label, Icon]) =>
@@ -983,7 +983,7 @@ if (!session) {
           <button className={`nav-link ${activeView === 'Liked Songs' ? 'active' : ''}`} onClick={() => setActiveView('Liked Songs')}><Heart size={19}/>Liked Songs</button>
           <button className={`nav-link ${activeView === 'Recently Played' ? 'active' : ''}`} onClick={() => setActiveView('Recently Played')}><Clock3 size={19}/>Recently Played</button>
         </nav>
-        <div className="playlist-heading"><span>PLAYLISTS</span><button className="icon-button" onClick={() => { const name = prompt('Name your playlist'); if (name?.trim()) setPlaylists(p => [...p, { id: crypto.randomUUID(), name: name.trim(), ids: [] }]); }}><Plus size={18}/></button></div>
+        <div className="playlist-heading"><span>PLAYLISTS</span><button className="icon-button" aria-label="Create playlist" title="Create playlist" onClick={() => { const name = prompt('Name your playlist'); if (name?.trim()) setPlaylists(p => [...p, { id: crypto.randomUUID(), name: name.trim(), ids: [] }]); }}><Plus size={18}/></button></div>
         <nav className="playlist-nav">
           {playlists.map(p => <button className="nav-link" key={p.id} onClick={() => { setActiveView(`playlist:${p.id}`); setMobileNav(false); }}><ListMusic size={18}/>{p.name}</button>)}
         </nav>
