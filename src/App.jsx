@@ -67,6 +67,7 @@ const [loginError, setLoginError] = useState('');
   const [toast, setToast] = useState('');
   const [roomStatus, setRoomStatus] = useState('Connecting room...');
   const [roomReady, setRoomReady] = useState(false);
+  const [roomControllerId, setRoomControllerId] = useState(null);
   const [playbackMode, setPlaybackMode] = useState('together');
   const [shareActivity, setShareActivity] = useState(true);
   const [preferencesReady, setPreferencesReady] = useState(false);
@@ -87,6 +88,10 @@ const [loginError, setLoginError] = useState('');
   const lastLoadedVideoRef = useRef(null);
   const recoveryStateRef = useRef({});
   const lastRoomCommandSeqRef = useRef(-1);
+  const roomControllerIdRef = useRef(null);
+  const endedTransitionRef = useRef(null);
+  const handleTrackEndedRef = useRef(null);
+  roomControllerIdRef.current = roomControllerId;
   const apiKey = import.meta.env.VITE_YOUTUBE_API_KEY;
 
 
@@ -196,6 +201,7 @@ useEffect(() => {
     if (incomingSeq < lastRoomCommandSeqRef.current) return;
     if (incomingSeq === lastRoomCommandSeqRef.current && lastRoomCommandSeqRef.current !== -1) return;
     lastRoomCommandSeqRef.current = incomingSeq;
+    setRoomControllerId(row.command_by || null);
 
     if (row.current_video_id) {
       const knownTrack = [...demoTracks, ...results].find(
@@ -301,10 +307,12 @@ async function publishRoomCommand(track, position, shouldPlay, commandType) {
   if (error) {
     console.error(`Could not sync PurpleWave ${commandType}:`, error.message);
     setToast('Could not sync with Cuttu');
-    return;
+    return false;
   }
   const row = Array.isArray(data) ? data[0] : data;
   if (row?.command_seq != null) lastRoomCommandSeqRef.current = Math.max(lastRoomCommandSeqRef.current, Number(row.command_seq));
+  if (row?.command_by) setRoomControllerId(row.command_by);
+  return Boolean(row);
 }
 
 async function publishRoomState(track, shouldPlay, commandType = 'playback') {
@@ -359,7 +367,11 @@ useEffect(() => {
             setNeedsUserPlay(false);
             setPlayerError('');
           }
-          if (event.data === window.YT.PlayerState.PAUSED || event.data === window.YT.PlayerState.ENDED) setPlaying(false);
+          if (event.data === window.YT.PlayerState.PAUSED) setPlaying(false);
+          if (event.data === window.YT.PlayerState.ENDED) {
+            setPlaying(false);
+            handleTrackEndedRef.current?.();
+          }
         },
         onError: (event) => {
           const messages = {
@@ -751,6 +763,21 @@ useEffect(() => {
     const next = shuffle ? source[Math.floor(Math.random() * source.length)] : source[(index + 1 + source.length) % source.length];
     if (next) playTrack(next);
   }
+
+  // In Together Mode, the account that issued the latest room command owns
+  // the automatic end-of-track transition. Both players receive ENDED, but
+  // only that controller advances, preventing two devices from racing to
+  // publish different next tracks. Either member can take control by using
+  // the normal playback controls, which publish a new room command.
+  handleTrackEndedRef.current = () => {
+    if (playbackMode !== 'together' || !session?.user?.id) return;
+    if (roomControllerIdRef.current !== session.user.id) return;
+    const endedKey = `${current?.id || 'unknown'}:${lastRoomCommandSeqRef.current}`;
+    if (endedTransitionRef.current === endedKey) return;
+    endedTransitionRef.current = endedKey;
+    nextTrack();
+  };
+
   function previousTrack() {
     const source = queue.length ? queue : tracks;
     const index = source.findIndex(t => t.id === current?.id);
