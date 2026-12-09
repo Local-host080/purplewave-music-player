@@ -3,23 +3,46 @@ import assert from 'node:assert/strict';
 import { clampYoutubeDockPosition, isYoutubeDockPointerMatch, resolveYoutubeDockDragEnd } from './youtubeDockDrag.js';
 
 const drag = (overrides = {}) => ({
-  pointerId: 7, startX: 100, startY: 100, moved: true, hiddenAtStart: false, ...overrides,
+  pointerId: 7, startX: 100, startY: 100, left: 50, top: 50,
+  moved: true, hiddenAtStart: false, ...overrides,
 });
 const viewport = { width: 800, height: 600 };
 const size = { width: 200, height: 120 };
 
-test('the production drag-end resolver commits a moved player to the nearest edge', () => {
-  assert.deepEqual(resolveYoutubeDockDragEnd(drag(), { pointerId: 7, clientX: 140, clientY: 130 }, { left: 70, top: 80 }, viewport, size), {
-    action: 'commit', side: 'left', left: 8, top: 80,
+test('a normal drag commits the exact free position instead of snapping to an edge', () => {
+  assert.deepEqual(resolveYoutubeDockDragEnd(drag(), {
+    pointerId: 7, clientX: 140, clientY: 130,
+  }, { left: 90, top: 80 }, viewport, size), {
+    action: 'commit', side: 'left', left: 90, top: 80,
   });
 });
 
-test('horizontal swipe hides to the direction of travel', () => {
-  assert.deepEqual(resolveYoutubeDockDragEnd(drag(), { pointerId: 7, clientX: -20, clientY: 105 }, { left: 70, top: 80 }, viewport, size), {
+test('the measured release rectangle is authoritative over pointer-delta estimates', () => {
+  assert.deepEqual(resolveYoutubeDockDragEnd(drag(), {
+    pointerId: 7, clientX: 140, clientY: 130,
+  }, { left: 126, top: 94 }, viewport, size), {
+    action: 'commit', side: 'left', left: 126, top: 94,
+  });
+});
+
+test('a deliberate horizontal swipe hides only when released against that viewport edge', () => {
+  assert.deepEqual(resolveYoutubeDockDragEnd(drag({ left: 20 }), {
+    pointerId: 7, clientX: -20, clientY: 105,
+  }, { left: 8, top: 55 }, viewport, size), {
     action: 'hide', side: 'left',
   });
-  assert.deepEqual(resolveYoutubeDockDragEnd(drag(), { pointerId: 7, clientX: 220, clientY: 105 }, { left: 70, top: 80 }, viewport, size), {
+  assert.deepEqual(resolveYoutubeDockDragEnd(drag({ left: 600 }), {
+    pointerId: 7, clientX: 220, clientY: 105,
+  }, { left: 592, top: 55 }, viewport, size), {
     action: 'hide', side: 'right',
+  });
+});
+
+test('a long horizontal move away from the edge remains at the user-selected position', () => {
+  assert.deepEqual(resolveYoutubeDockDragEnd(drag({ left: 250 }), {
+    pointerId: 7, clientX: 220, clientY: 105,
+  }, { left: 370, top: 55 }, viewport, size), {
+    action: 'commit', side: 'right', left: 370, top: 55,
   });
 });
 
@@ -37,7 +60,9 @@ test('a tap on the hidden edge handle restores without a drag', () => {
 
 test('foreign pointers cannot end another pointer active drag', () => {
   assert.equal(isYoutubeDockPointerMatch(drag(), { pointerId: 8 }), false);
-  assert.deepEqual(resolveYoutubeDockDragEnd(drag(), { pointerId: 8, clientX: 500, clientY: 500 }, null, viewport, size), { action: 'ignore' });
+  assert.deepEqual(resolveYoutubeDockDragEnd(drag(), {
+    pointerId: 8, clientX: 500, clientY: 500,
+  }, null, viewport, size), { action: 'ignore' });
 });
 
 test('clamping retains a minimum inset when the viewport is smaller than the player', () => {
