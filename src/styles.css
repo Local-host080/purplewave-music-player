@@ -1156,6 +1156,16 @@
   right: auto !important;
   bottom: auto !important;
 }
+
+/* Preserve the user's saved position over the centered Now Playing layout.
+   Exclude active drags and hidden panels so their dedicated transforms still work. */
+.app-shell:has(.mobile-player-overlay) .youtube-player-panel.has-custom-position:not(.dock-hidden):not(.is-dragging) {
+  left: var(--pw-dock-left) !important;
+  top: var(--pw-dock-top) !important;
+  right: auto !important;
+  bottom: auto !important;
+  transform: none !important;
+}
 .youtube-player-panel .youtube-dock-handle {
   touch-action: none;
   -webkit-user-select: none;
