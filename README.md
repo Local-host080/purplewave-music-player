@@ -42,3 +42,4 @@ The current UI includes demo tracks, search, likes, recently played, local playl
 ## Automated Together Mode tests
 
 Run `npm test` to execute the deterministic transition tests used by the production room synchronization flow. These tests do not require Supabase credentials, network access, or a YouTube iframe. Two-device integration checks remain necessary for real Realtime/RPC ordering and playback.
+The `npm test` script runs all Node.js regression tests in the repository.
