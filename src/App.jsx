@@ -53,6 +53,7 @@ const [loginError, setLoginError] = useState('');
   const [query, setQuery] = useState('');
   const [results, setResults] = useState([]);
   const [searching, setSearching] = useState(false);
+  const [hasSearched, setHasSearched] = useState(false);
   const [error, setError] = useState('');
   const [liked, setLiked] = useState(() => readStore('pw-liked', []));
   const [recent, setRecent] = useState(() => readStore('pw-recent', []));
@@ -90,6 +91,7 @@ const [loginError, setLoginError] = useState('');
   const recoveryStateRef = useRef({});
   const lastRoomCommandSeqRef = useRef(-1);
   const apiKey = import.meta.env.VITE_YOUTUBE_API_KEY;
+  const searchRequestRef = useRef(0);
 
 
 const clampDockPosition = (left, top) => {
@@ -110,6 +112,19 @@ useLayoutEffect(() => {
     setYoutubeDock(prev => ({ ...prev, ...position }));
   }
 }, [videoDisplayMode]);
+
+// Keep a saved dock position within the viewport when the browser rotates or resizes.
+useEffect(() => {
+  const clampOnResize = () => {
+    if (youtubeDock.hidden || youtubeDock.left === null || youtubeDock.top === null) return;
+    const position = clampDockPosition(youtubeDock.left, youtubeDock.top);
+    if (position.left !== youtubeDock.left || position.top !== youtubeDock.top) {
+      setYoutubeDock(prev => ({ ...prev, ...position }));
+    }
+  };
+  window.addEventListener('resize', clampOnResize);
+  return () => window.removeEventListener('resize', clampOnResize);
+}, [youtubeDock.hidden, youtubeDock.left, youtubeDock.top, videoDisplayMode]);
 
 // Persist only committed positions, never every pointer-move frame.
 useEffect(() => {
@@ -888,10 +903,12 @@ useEffect(() => {
     if (!term) return;
     setActiveView('Search');
     setError('');
+    setHasSearched(true);
+    const requestId = ++searchRequestRef.current;
     if (!apiKey) {
-      const local = tracks.filter(t => `${t.title} ${t.artist}`.toLowerCase().includes(term.toLowerCase()));
-      setResults(local);
-      setError('Add a YouTube Data API key to .env to search all of YouTube. Showing matching demo tracks for now.');
+      setSearching(false);
+      setResults([]);
+      setError('YouTube search is not configured in this deployment.');
       return;
     }
     setSearching(true);
@@ -900,13 +917,20 @@ useEffect(() => {
       url.search = new URLSearchParams({ part: 'snippet', q: term, type: 'video', videoCategoryId: '10', maxResults: '12', key: apiKey }).toString();
       const res = await fetch(url);
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error?.message || 'YouTube search failed.');
-      setResults((data.items || []).map(item => ({
+      if (!res.ok) throw new Error('YouTube search is temporarily unavailable. Please try again.');
+      const matches = (data.items || []).filter(item => item.id?.videoId && item.snippet).map(item => ({
         id: item.id.videoId, title: item.snippet.title, artist: item.snippet.channelTitle,
         duration: 'YouTube', thumbnail: item.snippet.thumbnails?.high?.url
-      })));
-    } catch (err) { setError(err.message || 'Could not search YouTube.'); setResults([]); }
-    finally { setSearching(false); }
+      }));
+      if (requestId === searchRequestRef.current) setResults(matches);
+    } catch {
+      if (requestId === searchRequestRef.current) {
+        setError('Could not search YouTube. Please try again.');
+        setResults([]);
+      }
+    } finally {
+      if (requestId === searchRequestRef.current) setSearching(false);
+    }
   }
 
   const TrackRow = ({ track, index }) => (
@@ -985,7 +1009,7 @@ if (!session) {
         </section>}
 
         <div className="content-scroll">
-          {activeView === 'Home' || activeView === 'Explore' ? <>
+          {activeView === 'Home' ? <>
             <section className="hero-card">
               <div className="hero-copy"><span className="eyebrow"><span className="pulse-dot"/> MADE FOR YOUR MOMENT</span><h1>Find your<br/><em>frequency.</em></h1><p>All the sounds you love, in one place. Press play and let the day unfold.</p><button className="primary-button" onClick={() => playTrack(tracks[0])}><Play size={17} fill="currentColor"/> Start listening</button></div>
               <div className="hero-visual"><div className="visual-ring ring-one"/><div className="visual-ring ring-two"/><div className="visual-disc"><Disc3 size={112} strokeWidth={1.1}/><span/></div><div className="floating-note note-one">♫</div><div className="floating-note note-two">♪</div><div className="visual-caption">SOUND ON <span>●</span></div></div>
@@ -994,7 +1018,7 @@ if (!session) {
               <div className="album-grid">{tracks.slice(0, 4).map((t, i) => <button className="album-card" key={t.id} onClick={() => playTrack(t)}><div className="album-image"><img src={thumb(t.id)} alt=""/><span className="album-play"><Play size={20} fill="currentColor"/></span></div><strong>{t.title}</strong><span>{t.artist}</span></button>)}</div>
             </section>
             <section className="section-block"><div className="section-heading"><div><span className="eyebrow">A LITTLE MORE YOU</span><h2>Popular right now</h2></div></div><div className="track-list">{tracks.slice(4).map((t, i) => <TrackRow track={t} index={i + 4} key={t.id}/>)}</div></section>
-          </> : activeView === 'Search' ? <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">FIND YOUR NEXT FAVORITE</span><h2>Search results</h2></div></div>{error && <div className="notice"><Youtube size={17}/>{error}</div>}{searching ? <div className="empty-state">Searching YouTube...</div> : results.length ? <div className="track-list">{results.map((t, i) => <TrackRow track={t} index={i} key={t.id}/>)}</div> : <div className="empty-state"><Search size={32}/><strong>What do you want to hear?</strong><span>Search for a song, artist, or album above.</span></div>}</section> :
+          </> : activeView === 'Explore' ? <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">DISCOVER SOMETHING NEW</span><h2>Explore music</h2></div></div><p className="explore-intro">A handpicked mix to get you started. Search above to find more on YouTube.</p><div className="track-list">{tracks.map((t, i) => <TrackRow track={t} index={i} key={t.id}/>)}</div></section> : activeView === 'Search' ? <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">FIND YOUR NEXT FAVORITE</span><h2>Search results</h2></div></div>{error && <div className="notice" role="status"><Youtube size={17}/>{error}</div>}{searching ? <div className="empty-state" role="status">Searching YouTube...</div> : results.length ? <div className="track-list">{results.map((t, i) => <TrackRow track={t} index={i} key={t.id}/>)}</div> : <div className="empty-state"><Search size={32}/><strong>{hasSearched && !error ? 'No results found' : hasSearched ? 'Search unavailable' : 'What do you want to hear?'}</strong><span>{hasSearched && !error ? 'Try another song, artist, or album.' : hasSearched ? 'Search could not be completed. Try again later.' : 'Search for a song, artist, or album above.'}</span></div>}</section> :
             <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">YOUR MUSIC, YOUR WAY</span><h2>{activeView.startsWith('playlist:') ? playlists.find(p => `playlist:${p.id}` === activeView)?.name : activeView}</h2></div></div>
               {activeView.startsWith('playlist:') ? (() => { const p = playlists.find(x => `playlist:${x.id}` === activeView); const items = p?.ids.map(id => [...tracks, ...liked, ...recent].find(t => t.id === id)).filter(Boolean) || []; return items.length ? <div className="track-list">{items.map((t,i)=><TrackRow track={t} index={i} key={t.id}/>)}</div> : <div className="empty-state"><ListMusic size={32}/><strong>This playlist is ready for a soundtrack.</strong><span>Add songs to it from the queue menu.</span></div>; })() :
               visibleTracks.length ? <div className="track-list">{visibleTracks.map((t,i)=><TrackRow track={t} index={i} key={t.id}/>)}</div> : <div className="empty-state"><Music2 size={32}/><strong>Nothing here just yet.</strong><span>Play a song or save one to build your collection.</span></div>}
