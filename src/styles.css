@@ -1070,6 +1070,11 @@
   touch-action: none;
 }
 .youtube-player-panel .youtube-dock-handle:active { cursor: grabbing; }
+.youtube-player-panel .youtube-dock-handle:focus-visible {
+  outline: 3px solid #eadcff;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px rgba(167,123,255,.55);
+}
 .youtube-player-panel .youtube-dock-handle span {
   display: block;
   width: 3px;

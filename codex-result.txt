@@ -1,0 +1,7 @@
+Implemented keyboard accessibility for the PR #12 YouTube dock. Arrow keys move it in 40-pixel steps; Shift+Left/Right docks it to an edge, H hides it, and Enter or Space restores it from the focused edge handle. The handle now has accessible labels and state, instructions, and visible focus styling. Shortcut handling ignores typing targets and modified keys. Pointer dragging, swipe-away, and the YouTube iframe path remain unchanged.
+
+**Changed files:** `src/App.jsx`, `src/styles.css`, `src/youtubeDockKeyboard.js`, and `src/youtubeDockKeyboard.test.js`. The pre-existing untracked `codex-result.txt` was left untouched.
+
+**Checks:** `npm test` passed (13 tests); `git diff --check` passed. `npm run build` could not run because Vite is not installed. `npm ci` failed with a Windows permission error in the shared npm cache, and a worktree-local retry stalled and was stopped. No GitHub, commit, or push operations were performed.
+
+**Manual keyboard checklist:** Tab to the dock handle and confirm its focus indicator; use arrows to reposition and Shift+Left/Right to dock; press H to hide; Tab to the edge handle and press Enter or Space to restore; confirm arrows and H do not affect inputs or editable content.
