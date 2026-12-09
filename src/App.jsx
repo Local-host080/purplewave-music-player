@@ -320,6 +320,7 @@ useEffect(() => {
     lastRoomCommandSeqRef.current = incomingSeq;
 
     if (row.current_video_id) {
+      activeVideoIdRef.current = row.current_video_id;
       const knownTrack = [...demoTracks, ...results].find(
         (track) => track.id === row.current_video_id
       );
@@ -347,6 +348,7 @@ useEffect(() => {
         eventId: row.command_id || `${incomingSeq}-${row.updated_at || ''}`, 
       });
     }
+    playbackIntentRef.current = Boolean(row.is_playing);
     setPlaying(Boolean(row.is_playing));
     setRoomStatus('Together room connected');
     setRoomReady(true);
@@ -658,10 +660,13 @@ async function changePlaybackMode(mode) {
     const { data, error } = await supabase.from('pw_personal_playback').select('*').eq('user_id', session.user.id).maybeSingle();
     if (error) console.error('Could not load personal playback:', error.message);
     if (data?.current_video_id) {
+      activeVideoIdRef.current = data.current_video_id;
+      playbackIntentRef.current = Boolean(data.is_playing);
       setCurrent({ id: data.current_video_id, title: data.title || 'Saved song', artist: data.artist || '', duration: 'YouTube', thumbnail: data.thumbnail || thumb(data.current_video_id) });
       setPlaybackPosition(Number(data.playback_position) || 0);
       setPlaying(Boolean(data.is_playing));
     } else {
+      playbackIntentRef.current = false;
       setPlaying(false);
       setPlaybackPosition(0);
     }
@@ -684,6 +689,8 @@ async function changePlaybackMode(mode) {
       // Force the YouTube player to load the shared timestamp even when
       // the shared video has the same ID as the previous personal video.
       lastLoadedVideoRef.current = null;
+      activeVideoIdRef.current = data.current_video_id;
+      playbackIntentRef.current = Boolean(data.is_playing);
       setCurrent(found || {
         id: data.current_video_id,
         title: 'Shared YouTube song',
