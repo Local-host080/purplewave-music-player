@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
+import { getYoutubeDockKeyboardState, isTypingTarget } from './youtubeDockKeyboard';
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
   SkipBack, SkipForward, Shuffle, Repeat, Volume2, VolumeX, ListMusic,
@@ -156,6 +157,18 @@ function endYoutubeDockDrag(event) {
     setYoutubeDock(prev => ({ ...prev, hidden: false }));
   }
   youtubeDragRef.current = null;
+}
+
+function handleYoutubeDockKeyDown(event) {
+  if (isTypingTarget(event.target)) return;
+  const panel = youtubeDockRef.current;
+  if (!panel) return;
+  const next = getYoutubeDockKeyboardState(youtubeDock, event.key, {
+    width: window.innerWidth, height: window.innerHeight,
+  }, { width: panel.offsetWidth, height: panel.offsetHeight });
+  if (!next) return;
+  event.preventDefault();
+  setYoutubeDock(next);
 }
 
 useEffect(() => {
@@ -898,6 +911,7 @@ if (!session) {
         ref={youtubeDockRef}
         className={`youtube-player-panel ${videoDisplayMode} ${youtubeDock.hidden ? `dock-hidden dock-hidden-${youtubeDock.side}` : ''}`}
         aria-label="YouTube player"
+        aria-describedby="youtube-dock-help"
         style={youtubeDock.left !== null && youtubeDock.top !== null ? { left: `${youtubeDock.left}px`, top: `${youtubeDock.top}px`, right: 'auto', bottom: 'auto' } : undefined}
         onPointerMove={moveYoutubeDock}
         onPointerUp={endYoutubeDockDrag}
@@ -908,11 +922,16 @@ if (!session) {
           className={`youtube-dock-handle ${youtubeDock.hidden ? 'is-edge-handle' : ''}`}
           aria-label={youtubeDock.hidden ? 'Bring YouTube player back' : 'Drag YouTube player'}
           title={youtubeDock.hidden ? 'Drag to bring player back' : 'Drag to move player'}
+          aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown H"
+          aria-describedby="youtube-dock-help"
+          aria-pressed={youtubeDock.hidden}
           onPointerDown={beginYoutubeDockDrag}
+          onKeyDown={handleYoutubeDockKeyDown}
           onClick={() => { if (youtubeDock.hidden) setYoutubeDock(prev => ({ ...prev, hidden: false })); }}
         >
           <span />
         </button>
+        <span id="youtube-dock-help" className="sr-only">Use arrow keys to move or dock the player. Press H to hide it. Focus the edge handle and press Enter or Space to restore it.</span>
         <div className="youtube-player-heading">
           <span>{videoDisplayMode === 'compact' ? 'COMPACT PLAYER' : 'WATCH VIDEO'}</span>
           <div className="youtube-view-switch">
