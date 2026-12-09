@@ -313,16 +313,16 @@ useEffect(() => {
     if (data) applyRoomState(data);
     const hasAuthoritativeRoomState =
       authoritativeStateObserved && roomPlaybackCommandRef.current !== null;
-    const isInitialEmptyRoom =
-      data === null &&
-      !authoritativeStateObserved &&
-      lastRoomCommandSeqRef.current < 0 &&
-      roomPlaybackCommandRef.current === null;
-    // A successful empty SELECT is authoritative too; allow the first command
-    // to initialize the room through the existing, authorized RPC.
-    authoritativeTogetherStateReadyRef.current = hasAuthoritativeRoomState || isInitialEmptyRoom;
-    setRoomReady(true);
-    setRoomStatus(hasAuthoritativeRoomState ? 'Together room connected' : 'Together room is empty');
+    // The publish RPC only updates an existing room row. A successful empty
+    // SELECT must therefore keep Together Mode closed until a later refresh
+    // observes authoritative room state.
+    authoritativeTogetherStateReadyRef.current = hasAuthoritativeRoomState;
+    setRoomReady(hasAuthoritativeRoomState);
+    setRoomStatus(
+      hasAuthoritativeRoomState
+        ? 'Together room connected'
+        : 'Together room is unavailable (not provisioned)'
+    );
   };
 
   const channel = supabase
