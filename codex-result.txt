@@ -1,12 +1,9 @@
-## Review: PR #12 — **Fail**
+## Review: **Fail**
 
-**Concrete defect:** A saved custom dock position is overridden while Now Playing is open. In [styles.css](/C:/Users/impra/AppData/Local/Temp/PurpleWave-Codex-Tasks/issue-13/src/styles.css:904), the overlay selector forces the player to `left: 50%`, sets `bottom`, and applies `translateX(-50%)`. Those declarations are `!important` and outrank the custom-position rules at lines 1153–1158. On mobile, the dock therefore jumps to the center instead of staying at its saved position. Minimal fix: make the overlay positioning conditional on the dock not having a custom position, or give the custom-position rule higher specificity.
+- **Normal drags snap to an edge.** In [youtubeDockDrag.js](/C:/Users/impra/AppData/Local/Temp/PurpleWave-Codex-Tasks/issue-13/src/youtubeDockDrag.js:26), a regular drag replaces the release `left` with either the left or right edge. The corresponding test explicitly expects that snap in [youtubeDockDrag.test.js](/C:/Users/impra/AppData/Local/Temp/PurpleWave-Codex-Tasks/issue-13/src/youtubeDockDrag.test.js:11). This fails the requirement to commit the exact release position. **Minimal proposed fix:** commit the clamped `rect.left` and `rect.top`; reserve edge placement for intentional docking behavior.
 
-Other review items:
+- **Swipe-away does not check that the player reached the matching edge.** The condition at [youtubeDockDrag.js](/C:/Users/impra/AppData/Local/Temp/PurpleWave-Codex-Tasks/issue-13/src/youtubeDockDrag.js:22) hides based on gesture distance and direction alone. For example, a leftward swipe from a panel positioned well toward the right can hide it before the panel reaches the left edge. **Minimal proposed fix:** require the final panel rectangle to be at the corresponding viewport edge before returning `hide`.
 
-- **Pass by code inspection:** PR #12’s resolver commits the clamped pointer-selected position; hides only after a directional horizontal swipe ends at the corresponding viewport edge; and ignores foreign pointers and canceled gestures.
-- **Pass by code inspection:** hidden-edge restore, resize clamping, and localStorage persistence are wired in `App.jsx`. The iframe container remains mounted as the dock’s position and classes change.
-- **Not verified on devices:** touch behavior, hidden-edge restore, and playback continuity during an actual drag still need manual browser/device checks.
-- **Checks:** `git diff --check` passed. `npm test` passed 10 tests in this worktree, but they are the pre-PR tests and do not verify PR #12’s changed tests. `npm run build` could not run because `vite` is not installed. No browser tests were run.
+The review-covered logic for clamping, pointer cancellation, foreign-pointer protection, hidden-handle restore, resize clamping, persistence of committed positions, and keeping the iframe in the same DOM node is present. These checks were code inspection only; device behavior was not verified. CSS includes custom-position rules with `!important` and separate hidden-edge transforms, but mobile layout was not browser-tested.
 
-No files were changed.
+**Checks:** `npm test` passed (10 tests); `git diff --check` passed. `npm run build` failed because esbuild could not access an ancestor directory while resolving `vite.config.js` in this restricted workspace. No browser or manual device checks were run. No files were changed.
