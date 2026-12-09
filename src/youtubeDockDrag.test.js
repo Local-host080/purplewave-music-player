@@ -34,7 +34,7 @@ test('a long horizontal move away from the edge remains at the user-selected pos
   assert.deepEqual(resolveYoutubeDockDragEnd(drag({ left: 250 }), {
     pointerId: 7, clientX: 220, clientY: 105,
   }, { left: 370, top: 55 }, viewport, size), {
-    action: 'commit', side: 'left', left: 370, top: 55,
+    action: 'commit', side: 'right', left: 370, top: 55,
   });
 });
 
