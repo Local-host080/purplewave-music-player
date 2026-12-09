@@ -17,6 +17,14 @@ test('a normal drag commits the exact free position instead of snapping to an ed
   });
 });
 
+test('the measured release rectangle is authoritative over pointer-delta estimates', () => {
+  assert.deepEqual(resolveYoutubeDockDragEnd(drag(), {
+    pointerId: 7, clientX: 140, clientY: 130,
+  }, { left: 126, top: 94 }, viewport, size), {
+    action: 'commit', side: 'left', left: 126, top: 94,
+  });
+});
+
 test('a deliberate horizontal swipe hides only when released against that viewport edge', () => {
   assert.deepEqual(resolveYoutubeDockDragEnd(drag({ left: 20 }), {
     pointerId: 7, clientX: -20, clientY: 105,
