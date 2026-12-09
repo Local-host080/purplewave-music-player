@@ -1,5 +1,0 @@
-Implemented keyboard access for the existing YouTube dock. Focus the handle and use arrow keys to dock left or right and move vertically; press **H** to hide the player. Focus the edge handle and press **Enter** or **Space** to restore it. The handle includes accessible instructions, state, and visible focus styling.
-
-**Changed:** `src/App.jsx`, `src/styles.css`, `src/youtubeDockKeyboard.js`, `src/youtubeDockKeyboard.test.js`, and `package.json`.
-
-**Validation:** `npm test` passed (3 tests); `git diff --check` passed. `npm run build` could not run because Vite is unavailable in this workspace (`vite` not recognized). The manual keyboard checklist for the draft PR: focus the handle, try all four arrows, press H, then restore from the edge handle with Enter and Space; confirm typing in fields is unaffected.
