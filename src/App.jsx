@@ -307,10 +307,18 @@ useEffect(() => {
     if (!active) return;
     if (error) {
       console.error('Could not reload PurpleWave room:', error.message);
+      setRoomReady(false);
       setRoomStatus('Room connection failed');
       return;
     }
-    if (data) applyRoomState(data);
+    if (!data) {
+      // A live Realtime subscription is not proof that the room row exists.
+      // Keep Together Mode closed until an authoritative row is observed.
+      setRoomReady(false);
+      setRoomStatus('Together room is not provisioned');
+      return;
+    }
+    applyRoomState(data);
   };
 
   const applyRoomState = (row) => {
@@ -388,11 +396,14 @@ useEffect(() => {
       )
       .subscribe((status) => {
         if (status === 'SUBSCRIBED') {
-          setRoomStatus('Together room connected');
-          setRoomReady(true);
+          // Subscription success only confirms the channel, not that the room
+          // exists or that we loaded its authoritative playback state.
+          setRoomReady(false);
+          setRoomStatus('Checking Together room...');
           // Close the read-before-subscribe gap and recover state after reconnects.
           refreshRoomState();
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          setRoomReady(false);
           setRoomStatus('Room connection failed');
         }
       });
