@@ -38,3 +38,31 @@ export function claimRoomEndedEvent(seen, event) {
   seen.add(key);
   return true;
 }
+
+
+/** FIFO room-command executor; invalidation skips commands not yet started. */
+export function createRoomCommandQueue() {
+  let tail = Promise.resolve();
+  let generation = 0;
+
+  return {
+    invalidate() {
+      generation += 1;
+    },
+    enqueue({ userId, getContext }, run) {
+      const queuedGeneration = generation;
+      const result = tail.catch(() => undefined).then(() => {
+        const context = getContext();
+        if (
+          queuedGeneration !== generation ||
+          context.mode !== 'together' ||
+          context.userId !== userId ||
+          !context.ready
+        ) return { skipped: true };
+        return run();
+      });
+      tail = result.then(() => undefined, () => undefined);
+      return result;
+    },
+  };
+}
