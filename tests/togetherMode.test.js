@@ -44,11 +44,17 @@ test('rapid manual Next commands execute in FIFO order', async () => {
 test('queued commands are skipped after invalidation, mode change, or user change', async () => {
   const queue = createRoomCommandQueue();
   let releaseFirst;
+  let markFirstStarted;
   const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+  const firstStarted = new Promise(resolve => { markFirstStarted = resolve; });
   const context = { mode: 'together', userId: 'u1', ready: true };
-  const first = queue.enqueue({ userId: 'u1', getContext: () => context }, () => firstGate);
+  const first = queue.enqueue({ userId: 'u1', getContext: () => context }, async () => {
+    markFirstStarted();
+    await firstGate;
+  });
   let invalidatedCommandRan = false;
   const invalidated = queue.enqueue({ userId: 'u1', getContext: () => context }, () => { invalidatedCommandRan = true; });
+  await firstStarted;
   queue.invalidate();
   releaseFirst();
   await Promise.all([first, invalidated]);
