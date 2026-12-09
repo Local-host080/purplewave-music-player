@@ -106,6 +106,7 @@ useEffect(() => {
 }, [youtubeDock]);
 
 function beginYoutubeDockDrag(event) {
+  if (youtubeDragRef.current) return;
   if (event.button !== undefined && event.button !== 0) return;
   event.preventDefault();
   const panel = youtubeDockRef.current;
@@ -121,7 +122,20 @@ function beginYoutubeDockDrag(event) {
     : rect.left;
   const startTop = youtubeDock.hidden ? clampDockPosition(startLeft, rect.top).top : rect.top;
 
-  youtubeDragRef.current = {
+  const interruptHandler = () => {
+    const drag = youtubeDragRef.current;
+    if (!drag) return;
+    drag.cancelHandler({
+      pointerId: drag.pointerId,
+      clientX: drag.startX,
+      clientY: drag.startY,
+    });
+  };
+  const visibilityHandler = () => {
+    if (document.visibilityState === 'hidden') interruptHandler();
+  };
+
+  const drag = {
     pointerId: event.pointerId,
     startX: event.clientX,
     startY: event.clientY,
@@ -129,16 +143,27 @@ function beginYoutubeDockDrag(event) {
     top: startTop,
     moved: false,
     hiddenAtStart: youtubeDock.hidden,
+    panel,
+    moveHandler: moveYoutubeDock,
+    endHandler: endYoutubeDockDrag,
+    cancelHandler: cancelYoutubeDockDrag,
+    interruptHandler,
+    visibilityHandler,
   };
+  youtubeDragRef.current = drag;
 
   panel.classList.add('is-dragging');
   panel.style.setProperty('--pw-drag-left', `${startLeft}px`);
   panel.style.setProperty('--pw-drag-top', `${startTop}px`);
   if (youtubeDock.hidden) setYoutubeDock(prev => ({ ...prev, hidden: false, left: startLeft, top: startTop }));
+  event.currentTarget.setPointerCapture?.(event.pointerId);
   // Track the gesture on window so it continues even if the pointer leaves the small handle.
-  window.addEventListener('pointermove', moveYoutubeDock);
-  window.addEventListener('pointerup', endYoutubeDockDrag);
-  window.addEventListener('pointercancel', cancelYoutubeDockDrag);
+  window.addEventListener('pointermove', drag.moveHandler);
+  window.addEventListener('pointerup', drag.endHandler);
+  window.addEventListener('pointercancel', drag.cancelHandler);
+  window.addEventListener('lostpointercapture', drag.interruptHandler);
+  window.addEventListener('blur', drag.interruptHandler);
+  document.addEventListener('visibilitychange', drag.visibilityHandler);
 }
 
 function moveYoutubeDock(event) {
@@ -162,16 +187,29 @@ function cancelYoutubeDockDrag(event) {
   endYoutubeDockDrag(event, true);
 }
 
+function cleanupYoutubeDockDrag(drag) {
+  if (!drag) return;
+
+  window.removeEventListener('pointermove', drag.moveHandler);
+  window.removeEventListener('pointerup', drag.endHandler);
+  window.removeEventListener('pointercancel', drag.cancelHandler);
+  window.removeEventListener('lostpointercapture', drag.interruptHandler);
+  window.removeEventListener('blur', drag.interruptHandler);
+  document.removeEventListener('visibilitychange', drag.visibilityHandler);
+
+  drag.panel?.classList.remove('is-dragging');
+  drag.panel?.style.removeProperty('--pw-drag-left');
+  drag.panel?.style.removeProperty('--pw-drag-top');
+  if (youtubeDragRef.current === drag) youtubeDragRef.current = null;
+}
+
 function endYoutubeDockDrag(event, cancelled = false) {
   const drag = youtubeDragRef.current;
   if (drag?.pointerId !== undefined && event.pointerId !== drag.pointerId) return;
 
-  window.removeEventListener('pointermove', moveYoutubeDock);
-  window.removeEventListener('pointerup', endYoutubeDockDrag);
-  window.removeEventListener('pointercancel', cancelYoutubeDockDrag);
   if (!drag) return;
 
-  const panel = youtubeDockRef.current;
+  const panel = drag.panel;
   // Read the final visual position BEFORE removing the temporary drag styles.
   // Removing them first makes the panel snap back to its old right/bottom CSS anchor.
   const finalRect = panel?.getBoundingClientRect();
@@ -199,13 +237,12 @@ function endYoutubeDockDrag(event, cancelled = false) {
     panel.style.removeProperty('--pw-drag-top');
   }
 
-  if (panel) {
-    panel.classList.remove('is-dragging');
-    panel.style.removeProperty('--pw-drag-left');
-    panel.style.removeProperty('--pw-drag-top');
-  }
-  youtubeDragRef.current = null;
+  cleanupYoutubeDockDrag(drag);
 }
+
+useEffect(() => () => {
+  cleanupYoutubeDockDrag(youtubeDragRef.current);
+}, []);
 
 useEffect(() => {
   const handleResize = () => {
