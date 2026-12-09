@@ -24,9 +24,14 @@ export function resolveYoutubeDockDragEnd(drag, event, rect, viewport, panelSize
     return drag.hiddenAtStart ? { action: 'restore' } : { action: 'unchanged' };
   }
 
+  // Use the panel's measured release position so CSS layout, viewport
+  // changes, and the actual rendered drag position remain authoritative.
+  // Fall back to pointer deltas when no measurable rectangle is available.
+  const releaseLeft = Number.isFinite(rect?.left) ? rect.left : drag.left + dx;
+  const releaseTop = Number.isFinite(rect?.top) ? rect.top : drag.top + dy;
   const position = clampYoutubeDockPosition(
-    drag.left + dx,
-    drag.top + dy,
+    releaseLeft,
+    releaseTop,
     panelSize.width,
     panelSize.height,
     viewport.width,
