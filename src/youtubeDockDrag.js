@@ -10,8 +10,9 @@ export function isYoutubeDockPointerMatch(drag, event) {
 }
 
 /**
- * Resolve the end of the real UI drag. App.jsx applies the returned state;
- * keeping this decision pure makes the exact production transition testable.
+ * Resolve the end of the real UI drag. Normal releases keep the exact
+ * pointer-selected position. Hiding is reserved for an intentional horizontal
+ * swipe that finishes against the corresponding viewport edge.
  */
 export function resolveYoutubeDockDragEnd(drag, event, rect, viewport, panelSize) {
   if (!isYoutubeDockPointerMatch(drag, event)) return { action: 'ignore' };
@@ -19,20 +20,26 @@ export function resolveYoutubeDockDragEnd(drag, event, rect, viewport, panelSize
 
   const dx = event.clientX - drag.startX;
   const dy = event.clientY - drag.startY;
-  if (drag.moved && rect && Math.abs(dx) > 85 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+  if (!drag.moved) {
+    return drag.hiddenAtStart ? { action: 'restore' } : { action: 'unchanged' };
+  }
+
+  const position = clampYoutubeDockPosition(
+    drag.left + dx,
+    drag.top + dy,
+    panelSize.width,
+    panelSize.height,
+    viewport.width,
+    viewport.height
+  );
+  const horizontalSwipe = Math.abs(dx) > 85 && Math.abs(dx) > Math.abs(dy) * 1.2;
+  const atLeftEdge = position.left <= 24;
+  const atRightEdge = position.left + panelSize.width >= viewport.width - 24;
+
+  if (horizontalSwipe && ((dx < 0 && atLeftEdge) || (dx > 0 && atRightEdge))) {
     return { action: 'hide', side: dx < 0 ? 'left' : 'right' };
   }
 
-  if (drag.moved && rect) {
-    const side = rect.left + panelSize.width / 2 < viewport.width / 2 ? 'left' : 'right';
-    const left = side === 'left' ? 8 : Math.max(8, viewport.width - panelSize.width - 8);
-    return {
-      action: 'commit',
-      side,
-      ...clampYoutubeDockPosition(left, rect.top, panelSize.width, panelSize.height, viewport.width, viewport.height),
-    };
-  }
-
-  if (drag.hiddenAtStart) return { action: 'restore' };
-  return { action: 'unchanged' };
+  const side = position.left + panelSize.width / 2 < viewport.width / 2 ? 'left' : 'right';
+  return { action: 'commit', side, ...position };
 }
