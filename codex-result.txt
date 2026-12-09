@@ -1,0 +1,12 @@
+## Review: PR #12 — **Fail**
+
+**Concrete defect:** A saved custom dock position is overridden while Now Playing is open. In [styles.css](/C:/Users/impra/AppData/Local/Temp/PurpleWave-Codex-Tasks/issue-13/src/styles.css:904), the overlay selector forces the player to `left: 50%`, sets `bottom`, and applies `translateX(-50%)`. Those declarations are `!important` and outrank the custom-position rules at lines 1153–1158. On mobile, the dock therefore jumps to the center instead of staying at its saved position. Minimal fix: make the overlay positioning conditional on the dock not having a custom position, or give the custom-position rule higher specificity.
+
+Other review items:
+
+- **Pass by code inspection:** PR #12’s resolver commits the clamped pointer-selected position; hides only after a directional horizontal swipe ends at the corresponding viewport edge; and ignores foreign pointers and canceled gestures.
+- **Pass by code inspection:** hidden-edge restore, resize clamping, and localStorage persistence are wired in `App.jsx`. The iframe container remains mounted as the dock’s position and classes change.
+- **Not verified on devices:** touch behavior, hidden-edge restore, and playback continuity during an actual drag still need manual browser/device checks.
+- **Checks:** `git diff --check` passed. `npm test` passed 10 tests in this worktree, but they are the pre-PR tests and do not verify PR #12’s changed tests. `npm run build` could not run because `vite` is not installed. No browser tests were run.
+
+No files were changed.
