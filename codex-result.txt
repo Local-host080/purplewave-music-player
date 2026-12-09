@@ -1,0 +1,7 @@
+Continued from the retained feature branch and preserved its implementation. I updated the audit with a fresh table inventory, advisor findings, and aggregate log counts. The review-only index proposal remains unapplied.
+
+**Checks:** `npm test` passed all 13 tests; `git diff --check` passed. `npm run build` failed because esbuild could not access an ancestor directory and then could not resolve `vite.config.js`.
+
+**Still unverified:** The SQL catalog query required approval that was unavailable, so live policy definitions, RPC body and grants, `search_path`, and server-side authorization across database and Realtime access remain unverified. Room synchronization also needs testing with two authorized accounts on separate active clients. Access-denial checks need a separate account without room membership, in an authorized test environment.
+
+Treat `VITE_YOUTUBE_API_KEY` as public. If a session token appeared in a prior browser diagnostic, revoke that session and sign in again. No production settings or data were changed.
