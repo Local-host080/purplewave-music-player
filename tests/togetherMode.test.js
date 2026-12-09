@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  classifyRoomPlaybackRow,
+  claimRoomEndedEvent,
+  createRoomCommandQueue,
+  isCurrentRoomAcknowledgement,
+} from '../src/togetherMode.js';
+
+test('duplicate ENDED callbacks for one room command claim advancement once', () => {
+  const seen = new Set();
+  const ended = { commandId: 'cmd-7', commandSeq: 7, videoId: 'track-a' };
+
+  assert.equal(claimRoomEndedEvent(seen, ended), true);
+  // Current playback may already point at the next track when the duplicate arrives.
+  assert.equal(claimRoomEndedEvent(seen, { ...ended, videoId: 'track-b' }), false);
+});
+
+test('stale Realtime rows and RPC acknowledgements cannot roll back observed sequence', () => {
+  assert.deepEqual(classifyRoomPlaybackRow({
+    mode: 'together', incomingSeq: 8, lastSeenSeq: 9,
+    lastAppliedPlaybackSeq: 9, hasPendingLocalPlayback: false,
+  }), { accept: false, applyPlayback: false });
+  assert.equal(isCurrentRoomAcknowledgement(8, 9), false);
+  assert.equal(isCurrentRoomAcknowledgement(9, 9), true);
+});
+
+test('equal-sequence refresh confirms ownership without replacing pending local playback', () => {
+  assert.deepEqual(classifyRoomPlaybackRow({
+    mode: 'together', incomingSeq: 12, lastSeenSeq: 12,
+    lastAppliedPlaybackSeq: 11, hasPendingLocalPlayback: true,
+  }), { accept: true, applyPlayback: false });
+});
+
+test('rapid manual Next commands run in enqueue order', async () => {
+  const queue = createRoomCommandQueue();
+  const order = [];
+  const context = { mode: 'together', currentMode: 'together', userId: 'u1', currentUserId: 'u1' };
+
+  const first = queue.enqueue(context, async () => { order.push('first'); });
+  const second = queue.enqueue(context, async () => { order.push('second'); });
+  await Promise.all([first, second]);
+
+  assert.deepEqual(order, ['first', 'second']);
+});
+
+test('queued commands are skipped after mode or user changes', async () => {
+  const queue = createRoomCommandQueue();
+  let releaseFirst;
+  const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+  const context = { mode: 'together', currentMode: 'together', userId: 'u1', currentUserId: 'u1' };
+  const first = queue.enqueue(context, () => firstGate);
+  let secondRan = false;
+  const second = queue.enqueue(context, () => { secondRan = true; });
+
+  queue.invalidate();
+  releaseFirst();
+  await Promise.all([first, second]);
+
+  assert.equal(secondRan, false);
+  assert.deepEqual(await second, { skipped: true });
+
+  const changedMode = await queue.enqueue(
+    { ...context, currentMode: 'personal' },
+    () => { throw new Error('must not execute'); },
+  );
+  const changedUser = await queue.enqueue(
+    { ...context, currentUserId: 'u2' },
+    () => { throw new Error('must not execute'); },
+  );
+  assert.deepEqual(changedMode, { skipped: true });
+  assert.deepEqual(changedUser, { skipped: true });
+});
+
+test('Personal Mode ignores Together room updates', () => {
+  assert.deepEqual(classifyRoomPlaybackRow({
+    mode: 'personal', incomingSeq: 20, lastSeenSeq: 19,
+    lastAppliedPlaybackSeq: 19, hasPendingLocalPlayback: false,
+  }), { accept: false, applyPlayback: false });
+});

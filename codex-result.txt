@@ -1,0 +1,5 @@
+Added six deterministic tests and a `npm test` script. The tests cover duplicate ENDED callbacks, stale acknowledgements and rows, equal-sequence refreshes with pending local playback, FIFO Next commands, invalidated queued commands, and Personal Mode isolation. Added notes about remaining two-device integration checks in [README.md](/C:/Users/impra/AppData/Local/Temp/PurpleWave-Codex-Tasks/issue-8/README.md).
+
+**Checks:** `npm test` passed (6/6); `git diff --check` and both `node --check` commands passed. `npm run build` could not run because dependencies are not installed (`vite` was not recognized). I left the pre-existing untracked `codex-result.txt` untouched.
+
+The worktree is on `main` and lacks PR #2’s implementation. The tests exercise isolated pure helpers; they are not yet wired into that PR’s production logic. I did not open a PR because the task rules prohibit pushing and say the local worker handles Git operations.

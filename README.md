@@ -37,3 +37,9 @@ For a public deployment, do not expose an unrestricted API key. Restrict it by H
 Playback uses the official YouTube embedded player (`youtube-nocookie.com`). YouTube controls its playback rules and any ads shown in the player; this app does not remove or bypass YouTube ads. The compact embedded player is kept visually unobtrusive, but the official player may require visible controls or user interaction depending on browser and YouTube policies.
 
 The current UI includes demo tracks, search, likes, recently played, local playlists, queue, shuffle/repeat toggles, volume UI, keyboard shortcuts (Space / arrow keys), and responsive layouts. Some playback controls are frontend controls and are not yet synchronized with the embedded iframe's actual playback state; a follow-up integration step can wire these through the YouTube IFrame Player API.
+
+## Automated tests
+
+Run the deterministic Together Mode transition tests with `npm test`. They use Node's built-in test runner and do not require Supabase credentials, network access, or a YouTube iframe.
+
+The tests cover the pure transition rules and FIFO command queue. Integration checks still need two signed-in devices and the configured Together room: duplicate real YouTube `ENDED` callbacks, server-assigned sequence ordering between devices, stale RPC/Realtime delivery, Personal-to-Together switching, and Personal Mode isolation against live room updates.
