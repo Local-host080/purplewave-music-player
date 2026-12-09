@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
-import { getYoutubeDockKeyboardState } from './youtubeDockKeyboard.js';
+import { getYoutubeDockKeyboardState, isTypingTarget } from './youtubeDockKeyboard.js';
 import { clampYoutubeDockPosition, resolveYoutubeDockDragEnd } from './youtubeDockDrag.js';
 import { resolveYoutubePlaybackEvent } from './youtubePlaybackEvents.js';
 import {
@@ -138,6 +138,7 @@ useEffect(() => {
 
 function handleYoutubeDockKeyDown(event) {
   if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'h', 'H'].includes(event.key)) return;
+  if (isTypingTarget(event.target) || event.altKey || event.ctrlKey || event.metaKey) return;
   event.preventDefault();
   const panel = youtubeDockRef.current;
   const rect = panel?.getBoundingClientRect();
@@ -145,7 +146,8 @@ function handleYoutubeDockKeyDown(event) {
     youtubeDock,
     event.key,
     { width: window.innerWidth, height: window.innerHeight },
-    { width: panel?.offsetWidth || rect?.width || 252, height: panel?.offsetHeight || rect?.height || 170 }
+    { width: panel?.offsetWidth || rect?.width || 252, height: panel?.offsetHeight || rect?.height || 170 },
+    event.shiftKey
   );
   if (next) setYoutubeDock(next);
 }
@@ -1067,6 +1069,7 @@ if (!session) {
 
       <section
         ref={youtubeDockRef}
+        id="youtube-player-panel"
         className={`youtube-player-panel ${videoDisplayMode} ${youtubeDock.left !== null && youtubeDock.top !== null ? 'has-custom-position' : ''} ${youtubeDock.hidden ? `dock-hidden dock-hidden-${youtubeDock.side}` : ''}`}
         aria-label="YouTube player"
         style={youtubeDock.left !== null && youtubeDock.top !== null ? { left: `${youtubeDock.left}px`, top: `${youtubeDock.top}px`, right: 'auto', bottom: 'auto', '--pw-dock-left': `${youtubeDock.left}px`, '--pw-dock-top': `${youtubeDock.top}px` } : undefined}
@@ -1074,18 +1077,19 @@ if (!session) {
         <button
           type="button"
           className={`youtube-dock-handle ${youtubeDock.hidden ? 'is-edge-handle' : ''}`}
-          aria-label={youtubeDock.hidden ? 'Bring YouTube player back' : 'Drag YouTube player'}
+          aria-label={youtubeDock.hidden ? 'Restore YouTube player' : 'Move or hide YouTube player'}
           title={youtubeDock.hidden ? 'Drag to bring player back' : 'Drag to move player'}
-          aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown H"
+          aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight H"
+          aria-controls="youtube-player-panel"
+          aria-expanded={!youtubeDock.hidden}
           aria-describedby="youtube-dock-help"
-          aria-pressed={youtubeDock.hidden}
           onPointerDown={beginYoutubeDockDrag}
           onKeyDown={handleYoutubeDockKeyDown}
           onClick={() => { if (youtubeDock.hidden) setYoutubeDock(prev => ({ ...prev, hidden: false })); }}
         >
           <span />
         </button>
-        <span id="youtube-dock-help" className="pw-visually-hidden">Use arrow keys to move or dock the player. Press H to hide it. Focus the edge handle and press Enter or Space to restore it.</span>
+        <span id="youtube-dock-help" className="pw-visually-hidden">With this handle focused, use arrow keys to move the player 40 pixels. Press Shift and Left or Right to dock it to that edge. Press H to hide it. Focus the edge handle and press Enter or Space to restore it.</span>
         <div className="youtube-player-heading">
           <span>{videoDisplayMode === 'compact' ? 'COMPACT PLAYER' : 'WATCH VIDEO'}</span>
           <div className="youtube-view-switch">
