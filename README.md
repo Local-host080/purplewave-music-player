@@ -43,3 +43,5 @@ The current UI includes demo tracks, search, likes, recently played, local playl
 
 Run `npm test` to execute the deterministic transition tests used by the production room synchronization flow. These tests do not require Supabase credentials, network access, or a YouTube iframe. Two-device integration checks remain necessary for real Realtime/RPC ordering and playback.
 The `npm test` script runs all Node.js regression tests in the repository.
+
+When a local playback action happens before the Together room finishes reconnecting, PurpleWave keeps the latest intent and publishes it after the authoritative room row is observed. This avoids silently dropping the action during initial room setup.
