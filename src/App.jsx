@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
 import { getYoutubeDockKeyboardState } from './youtubeDockKeyboard.js';
+import { clampYoutubeDockPosition, resolveYoutubeDockDragEnd } from './youtubeDockDrag.js';
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
   SkipBack, SkipForward, Shuffle, Repeat, Volume2, VolumeX, ListMusic,
@@ -93,12 +94,10 @@ const [loginError, setLoginError] = useState('');
 
 const clampDockPosition = (left, top) => {
   const panel = youtubeDockRef.current;
-  const width = panel?.offsetWidth || 252;
-  const height = panel?.offsetHeight || 170;
-  return {
-    left: Math.max(8, Math.min(Math.max(8, window.innerWidth - width - 8), left)),
-    top: Math.max(8, Math.min(Math.max(8, window.innerHeight - height - 8), top)),
-  };
+  return clampYoutubeDockPosition(
+    left, top, panel?.offsetWidth || 252, panel?.offsetHeight || 170,
+    window.innerWidth, window.innerHeight
+  );
 };
 
 // Persist only committed positions, never every pointer-move frame.
@@ -219,43 +218,25 @@ function cleanupYoutubeDockDrag(drag) {
 
 function endYoutubeDockDrag(event, cancelled = false) {
   const drag = youtubeDragRef.current;
-  if (drag?.pointerId !== undefined && event.pointerId !== drag.pointerId) return;
-
   if (!drag) return;
 
   const panel = drag.panel;
-  // Read the final visual position BEFORE removing the temporary drag styles.
-  // Removing them first makes the panel snap back to its old right/bottom CSS anchor.
   const finalRect = panel?.getBoundingClientRect();
+  const result = resolveYoutubeDockDragEnd(
+    drag,
+    { ...event, canceled: cancelled },
+    finalRect,
+    { width: window.innerWidth, height: window.innerHeight },
+    { width: panel?.offsetWidth || 252, height: panel?.offsetHeight || 170 }
+  );
 
-  if (cancelled) {
-    // Cancellation/interruption is not a completed gesture: discard the
-    // temporary drag position and preserve the last committed dock state.
-    cleanupYoutubeDockDrag(drag);
-    return;
-  }
-
-  if (panel && drag.moved) {
-    const dx = event.clientX - drag.startX;
-    const dy = event.clientY - drag.startY;
-    const horizontalSwipe = Math.abs(dx) > 85 && Math.abs(dx) > Math.abs(dy) * 1.2;
-    if (horizontalSwipe) {
-      const side = dx < 0 ? 'left' : 'right';
-      setYoutubeDock(prev => ({ ...prev, hidden: true, side }));
-    } else {
-      const width = panel.offsetWidth || 252;
-      const side = finalRect.left + width / 2 < window.innerWidth / 2 ? 'left' : 'right';
-      const snappedLeft = side === 'left' ? 8 : Math.max(8, window.innerWidth - width - 8);
-      const position = clampDockPosition(snappedLeft, finalRect.top);
-      setYoutubeDock(prev => ({ ...prev, ...position, hidden: false, side }));
-    }
-  } else if (drag.hiddenAtStart) {
-    // A tap on the edge handle restores the player without requiring a drag.
+  if (result.action === 'ignore') return;
+  if (result.action === 'hide') {
+    setYoutubeDock(prev => ({ ...prev, hidden: true, side: result.side }));
+  } else if (result.action === 'commit') {
+    setYoutubeDock(prev => ({ ...prev, left: result.left, top: result.top, hidden: false, side: result.side }));
+  } else if (result.action === 'restore') {
     setYoutubeDock(prev => ({ ...prev, hidden: false }));
-  } else if (panel) {
-    // Restore CSS positioning if the pointer was pressed but not moved.
-    panel.style.removeProperty('--pw-drag-left');
-    panel.style.removeProperty('--pw-drag-top');
   }
 
   cleanupYoutubeDockDrag(drag);
