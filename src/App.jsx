@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
 import { getYoutubeDockKeyboardState } from './youtubeDockKeyboard.js';
 import { clampYoutubeDockPosition, resolveYoutubeDockDragEnd } from './youtubeDockDrag.js';
@@ -99,6 +99,17 @@ const clampDockPosition = (left, top) => {
     window.innerWidth, window.innerHeight
   );
 };
+
+// Compact and Watch Video have different rendered dimensions. Re-clamp the
+// saved free position after the mode's CSS has been applied so the wider/taller
+// panel remains fully reachable without changing its position unnecessarily.
+useLayoutEffect(() => {
+  if (youtubeDock.hidden || youtubeDock.left === null || youtubeDock.top === null) return;
+  const position = clampDockPosition(youtubeDock.left, youtubeDock.top);
+  if (position.left !== youtubeDock.left || position.top !== youtubeDock.top) {
+    setYoutubeDock(prev => ({ ...prev, ...position }));
+  }
+}, [videoDisplayMode]);
 
 // Persist only committed positions, never every pointer-move frame.
 useEffect(() => {
