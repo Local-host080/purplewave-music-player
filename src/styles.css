@@ -1134,3 +1134,68 @@
 .app-shell:has(.mobile-player-overlay) .youtube-player-panel .youtube-dock-handle {
   touch-action: none;
 }
+
+
+/* Stable pointer-driven YouTube mini-player docking. */
+.youtube-player-panel.is-dragging,
+.youtube-player-panel.is-dragging.dock-hidden,
+.youtube-player-panel.is-dragging.dock-hidden-left,
+.youtube-player-panel.is-dragging.dock-hidden-right {
+  transition: none !important;
+  will-change: left, top;
+  user-select: none;
+  left: var(--pw-drag-left) !important;
+  top: var(--pw-drag-top) !important;
+  right: auto !important;
+  bottom: auto !important;
+  transform: none !important;
+}
+.youtube-player-panel.has-custom-position {
+  left: var(--pw-dock-left) !important;
+  top: var(--pw-dock-top) !important;
+  right: auto !important;
+  bottom: auto !important;
+}
+.youtube-player-panel .youtube-dock-handle {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+
+/* Keep the expanded Watch Video panel inside the viewport after it is docked. */
+.youtube-player-panel.has-custom-position.watch {
+  width: min(360px, calc(100vw - 34px)) !important;
+  max-width: calc(100vw - 34px) !important;
+  left: var(--pw-dock-left) !important;
+  right: auto !important;
+  bottom: auto !important;
+}
+
+
+/* v3 drag grip: keep the handle above the video and receive pointer input. */
+.youtube-player-panel .youtube-dock-handle {
+  z-index: 50 !important;
+  pointer-events: auto !important;
+  touch-action: none !important;
+  cursor: grab;
+}
+.youtube-player-panel .youtube-dock-handle:active { cursor: grabbing; }
+.youtube-player-panel.is-dragging {
+  pointer-events: auto;
+  transition: none !important;
+}
+
+
+.pw-visually-hidden {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}

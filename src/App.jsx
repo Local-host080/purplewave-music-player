@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
+import { getYoutubeDockKeyboardState } from './youtubeDockKeyboard.js';
+import { clampYoutubeDockPosition, resolveYoutubeDockDragEnd } from './youtubeDockDrag.js';
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
   SkipBack, SkipForward, Shuffle, Repeat, Volume2, VolumeX, ListMusic,
@@ -92,34 +94,89 @@ const [loginError, setLoginError] = useState('');
 
 const clampDockPosition = (left, top) => {
   const panel = youtubeDockRef.current;
-  const width = panel?.offsetWidth || 252;
-  const height = panel?.offsetHeight || 170;
-  return {
-    left: Math.max(8, Math.min(window.innerWidth - width - 8, left)),
-    top: Math.max(8, Math.min(window.innerHeight - Math.min(height, window.innerHeight - 16) - 8, top)),
-  };
+  return clampYoutubeDockPosition(
+    left, top, panel?.offsetWidth || 252, panel?.offsetHeight || 170,
+    window.innerWidth, window.innerHeight
+  );
 };
 
+// Persist only committed positions, never every pointer-move frame.
 useEffect(() => {
   try { localStorage.setItem('pw-youtube-dock-v1', JSON.stringify(youtubeDock)); } catch {}
 }, [youtubeDock]);
 
+function handleYoutubeDockKeyDown(event) {
+  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'h', 'H'].includes(event.key)) return;
+  event.preventDefault();
+  const panel = youtubeDockRef.current;
+  const rect = panel?.getBoundingClientRect();
+  const next = getYoutubeDockKeyboardState(
+    youtubeDock,
+    event.key,
+    { width: window.innerWidth, height: window.innerHeight },
+    { width: panel?.offsetWidth || rect?.width || 252, height: panel?.offsetHeight || rect?.height || 170 }
+  );
+  if (next) setYoutubeDock(next);
+}
+
 function beginYoutubeDockDrag(event) {
+  if (youtubeDragRef.current) return;
   if (event.button !== undefined && event.button !== 0) return;
   event.preventDefault();
   const panel = youtubeDockRef.current;
   if (!panel) return;
+
   const rect = panel.getBoundingClientRect();
-  youtubeDragRef.current = {
+  const width = panel.offsetWidth || 252;
+  // A hidden panel is visually translated off-screen. Start from its
+  // corresponding on-screen dock position so pulling the edge handle inward
+  // does not make the panel jump.
+  const startLeft = youtubeDock.hidden
+    ? (youtubeDock.side === 'left' ? 8 : Math.max(8, window.innerWidth - width - 8))
+    : rect.left;
+  const startTop = youtubeDock.hidden ? clampDockPosition(startLeft, rect.top).top : rect.top;
+
+  const interruptHandler = () => {
+    const drag = youtubeDragRef.current;
+    if (!drag) return;
+    drag.cancelHandler({
+      pointerId: drag.pointerId,
+      clientX: drag.startX,
+      clientY: drag.startY,
+    });
+  };
+  const visibilityHandler = () => {
+    if (document.visibilityState === 'hidden') interruptHandler();
+  };
+
+  const drag = {
     pointerId: event.pointerId,
     startX: event.clientX,
     startY: event.clientY,
-    left: rect.left,
-    top: rect.top,
+    left: startLeft,
+    top: startTop,
     moved: false,
     hiddenAtStart: youtubeDock.hidden,
+    panel,
+    moveHandler: moveYoutubeDock,
+    endHandler: endYoutubeDockDrag,
+    cancelHandler: cancelYoutubeDockDrag,
+    interruptHandler,
+    visibilityHandler,
   };
+  youtubeDragRef.current = drag;
+
+  panel.classList.add('is-dragging');
+  panel.style.setProperty('--pw-drag-left', `${startLeft}px`);
+  panel.style.setProperty('--pw-drag-top', `${startTop}px`);
   event.currentTarget.setPointerCapture?.(event.pointerId);
+  // Track the gesture on window so it continues even if the pointer leaves the small handle.
+  window.addEventListener('pointermove', drag.moveHandler);
+  window.addEventListener('pointerup', drag.endHandler);
+  window.addEventListener('pointercancel', drag.cancelHandler);
+  window.addEventListener('lostpointercapture', drag.interruptHandler);
+  window.addEventListener('blur', drag.interruptHandler);
+  document.addEventListener('visibilitychange', drag.visibilityHandler);
 }
 
 function moveYoutubeDock(event) {
@@ -129,34 +186,77 @@ function moveYoutubeDock(event) {
   const dy = event.clientY - drag.startY;
   if (Math.abs(dx) + Math.abs(dy) > 5) drag.moved = true;
   if (!drag.moved) return;
+
   const panel = youtubeDockRef.current;
   if (!panel) return;
-  const width = panel.offsetWidth || 252;
-  const height = panel.offsetHeight || 170;
-  const left = Math.max(8, Math.min(window.innerWidth - width - 8, drag.left + dx));
-  const top = Math.max(8, Math.min(window.innerHeight - height - 8, drag.top + dy));
-  setYoutubeDock(prev => ({ ...prev, left, top, hidden: false, side: left + width / 2 < window.innerWidth / 2 ? 'left' : 'right' }));
+  const position = clampDockPosition(drag.left + dx, drag.top + dy);
+  // Direct style updates keep pointer movement smooth and avoid rerendering
+  // the YouTube iframe on every frame.
+  panel.style.setProperty('--pw-drag-left', `${position.left}px`);
+  panel.style.setProperty('--pw-drag-top', `${position.top}px`);
 }
 
-function endYoutubeDockDrag(event) {
+function cancelYoutubeDockDrag(event) {
+  endYoutubeDockDrag(event, true);
+}
+
+function cleanupYoutubeDockDrag(drag) {
+  if (!drag) return;
+
+  window.removeEventListener('pointermove', drag.moveHandler);
+  window.removeEventListener('pointerup', drag.endHandler);
+  window.removeEventListener('pointercancel', drag.cancelHandler);
+  window.removeEventListener('lostpointercapture', drag.interruptHandler);
+  window.removeEventListener('blur', drag.interruptHandler);
+  document.removeEventListener('visibilitychange', drag.visibilityHandler);
+
+  drag.panel?.classList.remove('is-dragging');
+  drag.panel?.style.removeProperty('--pw-drag-left');
+  drag.panel?.style.removeProperty('--pw-drag-top');
+  if (youtubeDragRef.current === drag) youtubeDragRef.current = null;
+}
+
+function endYoutubeDockDrag(event, cancelled = false) {
   const drag = youtubeDragRef.current;
   if (!drag) return;
-  const dx = event.clientX - drag.startX;
-  const panel = youtubeDockRef.current;
-  const width = panel?.offsetWidth || 252;
-  if (Math.abs(dx) > 85) {
-    const side = dx < 0 ? 'left' : 'right';
-    setYoutubeDock(prev => ({ ...prev, hidden: true, side }));
-  } else if (drag.moved && panel) {
-    const rect = panel.getBoundingClientRect();
-    const side = rect.left + width / 2 < window.innerWidth / 2 ? 'left' : 'right';
-    const snappedLeft = side === 'left' ? 8 : Math.max(8, window.innerWidth - width - 8);
-    setYoutubeDock(prev => ({ ...prev, left: snappedLeft, top: Math.max(8, Math.min(window.innerHeight - panel.offsetHeight - 8, rect.top)), hidden: false, side }));
-  } else if (drag.hiddenAtStart) {
+
+  const panel = drag.panel;
+  const finalRect = panel?.getBoundingClientRect();
+  const result = resolveYoutubeDockDragEnd(
+    drag,
+    { ...event, canceled: cancelled },
+    finalRect,
+    { width: window.innerWidth, height: window.innerHeight },
+    { width: panel?.offsetWidth || 252, height: panel?.offsetHeight || 170 }
+  );
+
+  if (result.action === 'ignore') return;
+  if (result.action === 'hide') {
+    setYoutubeDock(prev => ({ ...prev, hidden: true, side: result.side }));
+  } else if (result.action === 'commit') {
+    setYoutubeDock(prev => ({ ...prev, left: result.left, top: result.top, hidden: false, side: result.side }));
+  } else if (result.action === 'restore') {
     setYoutubeDock(prev => ({ ...prev, hidden: false }));
   }
-  youtubeDragRef.current = null;
+
+  cleanupYoutubeDockDrag(drag);
 }
+
+useEffect(() => () => {
+  cleanupYoutubeDockDrag(youtubeDragRef.current);
+}, []);
+
+useEffect(() => {
+  const handleResize = () => {
+    setYoutubeDock(prev => {
+      if (prev.hidden || prev.left === null || prev.top === null) return prev;
+      const position = clampDockPosition(prev.left, prev.top);
+      return position.left === prev.left && position.top === prev.top ? prev : { ...prev, ...position };
+    });
+  };
+  window.addEventListener('resize', handleResize);
+  return () => window.removeEventListener('resize', handleResize);
+}, []);
 
 useEffect(() => {
   supabase.auth.getSession().then(({ data }) => {
@@ -896,23 +996,25 @@ if (!session) {
 
       <section
         ref={youtubeDockRef}
-        className={`youtube-player-panel ${videoDisplayMode} ${youtubeDock.hidden ? `dock-hidden dock-hidden-${youtubeDock.side}` : ''}`}
+        className={`youtube-player-panel ${videoDisplayMode} ${youtubeDock.left !== null && youtubeDock.top !== null ? 'has-custom-position' : ''} ${youtubeDock.hidden ? `dock-hidden dock-hidden-${youtubeDock.side}` : ''}`}
         aria-label="YouTube player"
-        style={youtubeDock.left !== null && youtubeDock.top !== null ? { left: `${youtubeDock.left}px`, top: `${youtubeDock.top}px`, right: 'auto', bottom: 'auto' } : undefined}
-        onPointerMove={moveYoutubeDock}
-        onPointerUp={endYoutubeDockDrag}
-        onPointerCancel={endYoutubeDockDrag}
+        style={youtubeDock.left !== null && youtubeDock.top !== null ? { left: `${youtubeDock.left}px`, top: `${youtubeDock.top}px`, right: 'auto', bottom: 'auto', '--pw-dock-left': `${youtubeDock.left}px`, '--pw-dock-top': `${youtubeDock.top}px` } : undefined}
       >
         <button
           type="button"
           className={`youtube-dock-handle ${youtubeDock.hidden ? 'is-edge-handle' : ''}`}
           aria-label={youtubeDock.hidden ? 'Bring YouTube player back' : 'Drag YouTube player'}
           title={youtubeDock.hidden ? 'Drag to bring player back' : 'Drag to move player'}
+          aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown H"
+          aria-describedby="youtube-dock-help"
+          aria-pressed={youtubeDock.hidden}
           onPointerDown={beginYoutubeDockDrag}
+          onKeyDown={handleYoutubeDockKeyDown}
           onClick={() => { if (youtubeDock.hidden) setYoutubeDock(prev => ({ ...prev, hidden: false })); }}
         >
           <span />
         </button>
+        <span id="youtube-dock-help" className="pw-visually-hidden">Use arrow keys to move or dock the player. Press H to hide it. Focus the edge handle and press Enter or Space to restore it.</span>
         <div className="youtube-player-heading">
           <span>{videoDisplayMode === 'compact' ? 'COMPACT PLAYER' : 'WATCH VIDEO'}</span>
           <div className="youtube-view-switch">
