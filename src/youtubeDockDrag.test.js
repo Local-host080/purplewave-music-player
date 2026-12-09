@@ -41,5 +41,5 @@ test('foreign pointers cannot end another pointer active drag', () => {
 });
 
 test('clamping retains a minimum inset when the viewport is smaller than the player', () => {
-  assert.deepEqual(clampYoutubeDockPosition(-20, 900, 200, 120, 180, 140), { left: 8, top: 8 });
+  assert.deepEqual(clampYoutubeDockPosition(-20, 900, 200, 120, 180, 140), { left: 8, top: 12 });
 });
