@@ -94,6 +94,7 @@ const [loginError, setLoginError] = useState('');
   const lastAuthoritativeRoomCommandSeqRef = useRef(-1);
   const roomPlaybackIntentSeqRef = useRef(0);
   const roomPlaybackNeedsReconcileRef = useRef(false);
+  const pendingRoomPlaybackRef = useRef(null);
   const roomCommandQueueRef = useRef(Promise.resolve());
   const roomCommandGenerationRef = useRef(0);
   const authoritativeTogetherStateReadyRef = useRef(false);
@@ -329,6 +330,9 @@ useEffect(() => {
         ? 'Together room connected'
         : 'Together room is unavailable (not provisioned)'
     );
+    if (hasAuthoritativeRoomState && pendingRoomPlaybackRef.current) {
+      void flushPendingRoomPlayback();
+    }
   };
 
   const channel = supabase
@@ -367,7 +371,7 @@ function makeRoomCommandId() {
 }
 
 async function publishRoomCommand(track, position, shouldPlay, commandType, localIntentSeq) {
-  if (!session?.user?.id || !roomReady || playbackModeRef.current !== 'together' || !authoritativeTogetherStateReadyRef.current) return false;
+  if (!session?.user?.id || playbackModeRef.current !== 'together' || !authoritativeTogetherStateReadyRef.current) return false;
   const commandId = makeRoomCommandId();
   const requestingUserId = session.user.id;
   const commandGeneration = roomCommandGenerationRef.current;
@@ -449,6 +453,20 @@ async function publishRoomCommand(track, position, shouldPlay, commandType, loca
   return Boolean(row);
 }
 
+async function flushPendingRoomPlayback() {
+  const pending = pendingRoomPlaybackRef.current;
+  if (!pending || !authoritativeTogetherStateReadyRef.current || playbackModeRef.current !== 'together') return;
+  pendingRoomPlaybackRef.current = null;
+  roomPlaybackNeedsReconcileRef.current = false;
+  const published = await publishRoomCommand(
+    pending.track, pending.position, pending.shouldPlay, pending.commandType, pending.localIntentSeq
+  );
+  if (!published && !pendingRoomPlaybackRef.current && playbackModeRef.current === 'together') {
+    pendingRoomPlaybackRef.current = pending;
+    roomPlaybackNeedsReconcileRef.current = true;
+  }
+}
+
 async function publishRoomState(track, shouldPlay, commandType = 'playback') {
   if (!session?.user?.id) return;
   const mode = playbackModeRef.current;
@@ -467,9 +485,11 @@ async function publishRoomState(track, shouldPlay, commandType = 'playback') {
   if (mode !== 'together') return;
   const localIntentSeq = ++roomPlaybackIntentSeqRef.current;
   if (!roomReady || !authoritativeTogetherStateReadyRef.current) {
+    pendingRoomPlaybackRef.current = { track, position, shouldPlay, commandType, localIntentSeq };
     roomPlaybackNeedsReconcileRef.current = true;
     return;
   }
+  pendingRoomPlaybackRef.current = null;
   roomPlaybackNeedsReconcileRef.current = false;
   await publishRoomCommand(track, position, shouldPlay, commandType, localIntentSeq);
 }
@@ -677,6 +697,8 @@ async function changePlaybackMode(mode) {
   if (!ok) return;
 
   roomCommandGenerationRef.current += 1;
+  pendingRoomPlaybackRef.current = null;
+  roomPlaybackNeedsReconcileRef.current = false;
   // Close the Together gate synchronously before React commits the mode
   // change. Any ENDED callback during the transition must not publish a
   // Personal track into the shared room.
@@ -883,9 +905,14 @@ useEffect(() => {
     if (mode !== 'together') return;
     const localIntentSeq = ++roomPlaybackIntentSeqRef.current;
     if (!roomReady || !authoritativeTogetherStateReadyRef.current) {
+      pendingRoomPlaybackRef.current = {
+        track: current, position: seconds, shouldPlay: playing,
+        commandType: 'seek', localIntentSeq,
+      };
       roomPlaybackNeedsReconcileRef.current = true;
       return;
     }
+    pendingRoomPlaybackRef.current = null;
     roomPlaybackNeedsReconcileRef.current = false;
     await publishRoomCommand(current, seconds, playing, 'seek', localIntentSeq);
   }
