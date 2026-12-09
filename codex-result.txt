@@ -1,5 +1,0 @@
-Continued from the retained Issue #22 branch and preserved its existing implementation. I made no additional file changes. The SQL under `supabase/proposals/` remains review-only and was not applied.
-
-**Checks:** `npm test` passed (13 tests) and `git diff --check` passed. `npm run build` failed because esbuild could not access an ancestor directory and then could not resolve `vite.config.js`.
-
-**Remaining limits:** The audit documents that live SQL catalog inspection was blocked by an approval gate. Server-side room authorization, policy definitions, RPC body and grants, and `search_path` remain unverified. Room synchronization still needs testing with two authorized accounts on separate active clients; access-denial checks need a separate authorized test account in an authorized test environment. If a session token appeared in a prior browser diagnostic, revoke that session and sign in again. Treat `VITE_YOUTUBE_API_KEY` as public.
