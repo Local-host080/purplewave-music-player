@@ -229,10 +229,17 @@ function endYoutubeDockDrag(event, cancelled = false) {
   // Removing them first makes the panel snap back to its old right/bottom CSS anchor.
   const finalRect = panel?.getBoundingClientRect();
 
+  if (cancelled) {
+    // Cancellation/interruption is not a completed gesture: discard the
+    // temporary drag position and preserve the last committed dock state.
+    cleanupYoutubeDockDrag(drag);
+    return;
+  }
+
   if (panel && drag.moved) {
     const dx = event.clientX - drag.startX;
     const dy = event.clientY - drag.startY;
-    const horizontalSwipe = !cancelled && Math.abs(dx) > 85 && Math.abs(dx) > Math.abs(dy) * 1.2;
+    const horizontalSwipe = Math.abs(dx) > 85 && Math.abs(dx) > Math.abs(dy) * 1.2;
     if (horizontalSwipe) {
       const side = dx < 0 ? 'left' : 'right';
       setYoutubeDock(prev => ({ ...prev, hidden: true, side }));
