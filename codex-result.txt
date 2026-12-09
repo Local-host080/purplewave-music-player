@@ -1,0 +1,10 @@
+Updated [styles.css](C:/Users/impra/AppData/Local/Temp/PurpleWave-Codex-Tasks/issue-10/src/styles.css) to remove the custom-position `transform: none !important` overrides. Docked players can now use the existing left/right offscreen transforms, including in Watch Video mode. The docking implementation from `feature/youtube-player-docking` is present in [App.jsx](C:/Users/impra/AppData/Local/Temp/PurpleWave-Codex-Tasks/issue-10/src/App.jsx), preserving its pointer lifecycle handling.
+
+**Checks**
+
+- `git diff --check` — passed.
+- `npm ci` — failed because npm could not access its default cache; retrying with a worktree-local cache stalled without output and was stopped.
+- `npm run build` — failed because Vite was unavailable after installation failed.
+- No test or lint scripts are configured, and there is no existing automated test setup for the requested regressions.
+
+The task worktree remains on its issue branch based on `main`; switching/restoring from the feature branch was blocked by a Git index permission error, so I brought over that branch’s player files directly. The pre-existing untracked `codex-result.txt` was left untouched. No commit, push, PR, merge, or deployment was performed.
