@@ -170,7 +170,6 @@ function beginYoutubeDockDrag(event) {
   panel.classList.add('is-dragging');
   panel.style.setProperty('--pw-drag-left', `${startLeft}px`);
   panel.style.setProperty('--pw-drag-top', `${startTop}px`);
-  if (youtubeDock.hidden) setYoutubeDock(prev => ({ ...prev, hidden: false, left: startLeft, top: startTop }));
   event.currentTarget.setPointerCapture?.(event.pointerId);
   // Track the gesture on window so it continues even if the pointer leaves the small handle.
   window.addEventListener('pointermove', drag.moveHandler);
