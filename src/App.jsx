@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
-import { classifyRoomPlaybackRow, isCurrentRoomAcknowledgement, claimRoomEndedEvent } from './togetherMode.js';
+import { classifyRoomPlaybackRow, isCurrentRoomAcknowledgement, claimRoomEndedEvent, createRoomCommandQueue } from './togetherMode.js';
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
   SkipBack, SkipForward, Shuffle, Repeat, Volume2, VolumeX, ListMusic,
@@ -95,8 +95,8 @@ const [loginError, setLoginError] = useState('');
   const roomPlaybackIntentSeqRef = useRef(0);
   const roomPlaybackNeedsReconcileRef = useRef(false);
   const pendingRoomPlaybackRef = useRef(null);
-  const roomCommandQueueRef = useRef(Promise.resolve());
-  const roomCommandGenerationRef = useRef(0);
+  const roomCommandQueueRef = useRef(null);
+  if (!roomCommandQueueRef.current) roomCommandQueueRef.current = createRoomCommandQueue();
   const authoritativeTogetherStateReadyRef = useRef(false);
   const roomPlaybackCommandRef = useRef(null);
   const roomControllerIdRef = useRef(null);
@@ -373,27 +373,21 @@ async function publishRoomCommand(track, position, shouldPlay, commandType, loca
   if (!session?.user?.id || playbackModeRef.current !== 'together' || !authoritativeTogetherStateReadyRef.current) return false;
   const commandId = makeRoomCommandId();
   const requestingUserId = session.user.id;
-  const commandGeneration = roomCommandGenerationRef.current;
-  const request = roomCommandQueueRef.current
-    .catch(() => undefined)
-    .then(() => {
-      if (
-        commandGeneration !== roomCommandGenerationRef.current ||
-        requestingUserId !== sessionUserIdRef.current ||
-        playbackModeRef.current !== 'together' ||
-        !authoritativeTogetherStateReadyRef.current
-      ) return { skipped: true };
-
-      return supabase.rpc('pw_publish_room_command', {
-        p_room_id: ROOM_ID,
-        p_video_id: track?.id || null,
-        p_position: Math.max(0, Number(position) || 0),
-        p_is_playing: Boolean(shouldPlay),
-        p_command_type: commandType,
-        p_command_id: commandId,
-      });
-    });
-  roomCommandQueueRef.current = request.then(() => undefined, () => undefined);
+  const request = roomCommandQueueRef.current.enqueue({
+    userId: requestingUserId,
+    getContext: () => ({
+      userId: sessionUserIdRef.current,
+      mode: playbackModeRef.current,
+      ready: authoritativeTogetherStateReadyRef.current,
+    }),
+  }, () => supabase.rpc('pw_publish_room_command', {
+    p_room_id: ROOM_ID,
+    p_video_id: track?.id || null,
+    p_position: Math.max(0, Number(position) || 0),
+    p_is_playing: Boolean(shouldPlay),
+    p_command_type: commandType,
+    p_command_id: commandId,
+  }));
   const response = await request;
   if (response.skipped) {
     if (localIntentSeq === roomPlaybackIntentSeqRef.current) {
@@ -700,7 +694,7 @@ async function changePlaybackMode(mode) {
   const ok = await savePreferences({ playback_mode: mode });
   if (!ok) return;
 
-  roomCommandGenerationRef.current += 1;
+  roomCommandQueueRef.current.invalidate();
   pendingRoomPlaybackRef.current = null;
   roomPlaybackNeedsReconcileRef.current = false;
   // Close the Together gate synchronously before React commits the mode
