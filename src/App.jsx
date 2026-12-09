@@ -4,6 +4,7 @@ import { isAllowedRoomUser } from './roomAuthorization.js';
 import { getYoutubeDockKeyboardState, isTypingTarget } from './youtubeDockKeyboard.js';
 import { clampYoutubeDockPosition, resolveYoutubeDockDragEnd } from './youtubeDockDrag.js';
 import { resolveYoutubePlaybackEvent } from './youtubePlaybackEvents.js';
+import { claimRoomEndedEvent } from './togetherMode.js';
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
   SkipBack, SkipForward, Shuffle, Repeat, Volume2, VolumeX, ListMusic,
@@ -91,6 +92,10 @@ const [loginError, setLoginError] = useState('');
   const playbackIntentRef = useRef(Boolean(readAppSnapshot().playing));
   const recoveryStateRef = useRef({});
   const lastRoomCommandSeqRef = useRef(-1);
+  const roomControllerIdRef = useRef(null);
+  const roomPlaybackCommandRef = useRef(null);
+  const endedTransitionRef = useRef(new Set());
+  const handleTrackEndedRef = useRef(null);
   const apiKey = import.meta.env.VITE_YOUTUBE_API_KEY;
   const searchRequestRef = useRef(0);
 
@@ -359,6 +364,12 @@ useEffect(() => {
     if (incomingSeq < lastRoomCommandSeqRef.current) return;
     if (incomingSeq === lastRoomCommandSeqRef.current && lastRoomCommandSeqRef.current !== -1) return;
     lastRoomCommandSeqRef.current = incomingSeq;
+    roomControllerIdRef.current = row.command_by || null;
+    roomPlaybackCommandRef.current = {
+      videoId: row.current_video_id || null,
+      commandSeq: incomingSeq,
+      commandId: row.command_id || null,
+    };
 
     if (row.current_video_id) {
       activeVideoIdRef.current = row.current_video_id;
@@ -474,7 +485,15 @@ async function publishRoomCommand(track, position, shouldPlay, commandType) {
     return;
   }
   const row = Array.isArray(data) ? data[0] : data;
-  if (row?.command_seq != null) lastRoomCommandSeqRef.current = Math.max(lastRoomCommandSeqRef.current, Number(row.command_seq));
+  if (row?.command_seq != null) {
+    lastRoomCommandSeqRef.current = Math.max(lastRoomCommandSeqRef.current, Number(row.command_seq));
+    roomControllerIdRef.current = row.command_by || session.user.id;
+    roomPlaybackCommandRef.current = {
+      videoId: row.current_video_id || track?.id || null,
+      commandSeq: Number(row.command_seq),
+      commandId: row.command_id || null,
+    };
+  }
 }
 
 async function publishRoomState(track, shouldPlay, commandType = 'playback') {
@@ -541,6 +560,7 @@ useEffect(() => {
           } else if (action === 'paused' || action === 'ended') {
             playbackIntentRef.current = false;
             setPlaying(false);
+            if (action === 'ended') handleTrackEndedRef.current?.(event.target);
           }
         },
         onError: (event) => {
@@ -944,6 +964,26 @@ useEffect(() => {
     const next = shuffle ? source[Math.floor(Math.random() * source.length)] : source[(index + 1 + source.length) % source.length];
     if (next) playTrack(next);
   }
+
+  // Only the member who issued the latest room command advances the shared
+  // queue. Duplicate YouTube ENDED events for the same room command are ignored.
+  handleTrackEndedRef.current = (player) => {
+    if (playbackMode !== 'together' || !session?.user?.id || !roomReady) return;
+    if (roomControllerIdRef.current !== session.user.id) return;
+    const command = roomPlaybackCommandRef.current;
+    const playerVideoId = player?.getVideoData?.().video_id;
+    if (!command?.videoId || playerVideoId !== command.videoId) return;
+    const eventKey = command.commandId || `${command.commandSeq}:${command.videoId}`;
+    if (!claimRoomEndedEvent(endedTransitionRef.current, {
+      commandId: eventKey,
+      commandSeq: command.commandSeq,
+      videoId: command.videoId,
+    })) return;
+    if (endedTransitionRef.current.size > 100) {
+      endedTransitionRef.current.delete(endedTransitionRef.current.values().next().value);
+    }
+    nextTrack();
+  };
   function previousTrack() {
     const source = queue.length ? queue : tracks;
     const index = source.findIndex(t => t.id === current?.id);
