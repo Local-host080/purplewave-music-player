@@ -12,8 +12,9 @@ export function getYoutubeDockKeyboardState(state, key, viewport, panel) {
   const left = key === 'ArrowLeft' ? 8
     : key === 'ArrowRight' ? Math.max(8, viewport.width - width - 8)
       : state.left ?? Math.max(8, viewport.width - width - 8);
+  const maxTop = Math.max(8, viewport.height - height - 8);
   const top = key === 'ArrowUp' ? Math.max(8, (state.top ?? 8) - 40)
-    : key === 'ArrowDown' ? Math.min(viewport.height - height - 8, (state.top ?? 8) + 40)
+    : key === 'ArrowDown' ? Math.min(maxTop, Math.max(8, (state.top ?? 8) + 40))
       : state.top;
 
   if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)) return null;
