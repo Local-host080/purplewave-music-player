@@ -3,7 +3,6 @@ import test from 'node:test';
 import {
   classifyRoomPlaybackRow,
   claimRoomEndedEvent,
-  createRoomCommandQueue,
   isCurrentRoomAcknowledgement,
 } from '../src/togetherMode.js';
 
