@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
+import { getYoutubeDockKeyboardState } from './youtubeDockKeyboard.js';
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
   SkipBack, SkipForward, Shuffle, Repeat, Volume2, VolumeX, ListMusic,
@@ -104,6 +105,20 @@ const clampDockPosition = (left, top) => {
 useEffect(() => {
   try { localStorage.setItem('pw-youtube-dock-v1', JSON.stringify(youtubeDock)); } catch {}
 }, [youtubeDock]);
+
+function handleYoutubeDockKeyDown(event) {
+  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'h', 'H'].includes(event.key)) return;
+  event.preventDefault();
+  const panel = youtubeDockRef.current;
+  const rect = panel?.getBoundingClientRect();
+  const next = getYoutubeDockKeyboardState(
+    youtubeDock,
+    event.key,
+    { width: window.innerWidth, height: window.innerHeight },
+    { width: panel?.offsetWidth || rect?.width || 252, height: panel?.offsetHeight || rect?.height || 170 }
+  );
+  if (next) setYoutubeDock(next);
+}
 
 function beginYoutubeDockDrag(event) {
   if (youtubeDragRef.current) return;
@@ -1004,6 +1019,7 @@ if (!session) {
           aria-label={youtubeDock.hidden ? 'Bring YouTube player back' : 'Drag YouTube player'}
           title={youtubeDock.hidden ? 'Drag to bring player back' : 'Drag to move player'}
           onPointerDown={beginYoutubeDockDrag}
+          onKeyDown={handleYoutubeDockKeyDown}
           onClick={() => { if (youtubeDock.hidden) setYoutubeDock(prev => ({ ...prev, hidden: false })); }}
         >
           <span />
