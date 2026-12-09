@@ -22,3 +22,9 @@ test('typing and editable targets are recognized for shortcut protection', () =>
   assert.equal(isTypingTarget({ closest: selector => selector.includes('input') ? {} : null }), true);
   assert.equal(isTypingTarget({ closest: () => null }), false);
 });
+
+test('ArrowDown keeps the dock within the minimum inset on a viewport shorter than the player', () => {
+  const shortViewport = { width: 320, height: 140 };
+  const shortPanel = { width: 250, height: 170 };
+  assert.equal(getYoutubeDockKeyboardState({ ...initial, top: 8 }, 'ArrowDown', shortViewport, shortPanel).top, 8);
+});
