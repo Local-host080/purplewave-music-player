@@ -318,8 +318,7 @@ useEffect(() => {
     // Realtime is already subscribed. If an event delivered a newer sequence
     // while this SELECT was in flight, applyRoomState rejects the older row.
     if (data) applyRoomState(data);
-    const hasAuthoritativeRoomState =
-      authoritativeStateObserved && roomPlaybackCommandRef.current !== null;
+    const hasAuthoritativeRoomState = authoritativeStateObserved;
     // The publish RPC only updates an existing room row. A successful empty
     // SELECT must therefore keep Together Mode closed until a later refresh
     // observes authoritative room state.
