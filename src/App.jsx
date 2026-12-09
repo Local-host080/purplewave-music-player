@@ -89,6 +89,7 @@ const [loginError, setLoginError] = useState('');
   const lastLoadedVideoRef = useRef(null);
   const recoveryStateRef = useRef({});
   const lastRoomCommandSeqRef = useRef(-1);
+  const lastAppliedRoomPlaybackSeqRef = useRef(-1);
   const lastAuthoritativeRoomCommandSeqRef = useRef(-1);
   const authoritativeTogetherStateReadyRef = useRef(false);
   const roomPlaybackCommandRef = useRef(null);
@@ -218,11 +219,24 @@ useEffect(() => {
     // roll controller ownership backwards.
     const incomingSeq = Number(row.command_seq ?? 0);
     if (!Number.isFinite(incomingSeq) || incomingSeq < lastRoomCommandSeqRef.current) return false;
+    const shouldApplyPlayback = incomingSeq > lastAppliedRoomPlaybackSeqRef.current;
     lastRoomCommandSeqRef.current = Math.max(lastRoomCommandSeqRef.current, incomingSeq);
     lastAuthoritativeRoomCommandSeqRef.current = Math.max(
       lastAuthoritativeRoomCommandSeqRef.current,
       incomingSeq
     );
+
+    roomControllerIdRef.current = row.command_by || null;
+    setRoomControllerId(roomControllerIdRef.current);
+    authoritativeStateObserved = true;
+
+    // Equal-sequence rows may refresh controller ownership after subscription,
+    // but must not roll back a newer local playback action or replay a command.
+    if (!shouldApplyPlayback) {
+      setRoomStatus('Together room connected');
+      return true;
+    }
+    lastAppliedRoomPlaybackSeqRef.current = incomingSeq;
 
     const commandId = row.command_id || `${incomingSeq}-${row.updated_at || ''}`;
     roomPlaybackCommandRef.current = {
@@ -230,9 +244,6 @@ useEffect(() => {
       commandSeq: incomingSeq,
       commandId,
     };
-    roomControllerIdRef.current = row.command_by || null;
-    setRoomControllerId(roomControllerIdRef.current);
-    authoritativeStateObserved = true;
 
     if (row.current_video_id) {
       const knownTrack = [...demoTracks, ...results].find(
@@ -355,6 +366,12 @@ async function publishRoomCommand(track, position, shouldPlay, commandType) {
     if (isCurrentResponse) {
       lastRoomCommandSeqRef.current = responseSeq;
       if (playbackModeRef.current === 'together') {
+        // This client already applied its local action before awaiting the RPC.
+        // Treat its acknowledgement as applied so a duplicate row cannot replay it.
+        lastAppliedRoomPlaybackSeqRef.current = Math.max(
+          lastAppliedRoomPlaybackSeqRef.current,
+          responseSeq
+        );
         roomControllerIdRef.current = row.command_by || null;
         setRoomControllerId(roomControllerIdRef.current);
         roomPlaybackCommandRef.current = {
@@ -594,6 +611,7 @@ async function changePlaybackMode(mode) {
   // Personal track into the shared room.
   playbackModeRef.current = mode;
   authoritativeTogetherStateReadyRef.current = false;
+  if (mode === 'together') lastAppliedRoomPlaybackSeqRef.current = -1;
   setRoomReady(false);
   roomControllerIdRef.current = null;
   setRoomControllerId(null);
