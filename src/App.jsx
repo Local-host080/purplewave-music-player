@@ -1018,12 +1018,16 @@ if (!session) {
           className={`youtube-dock-handle ${youtubeDock.hidden ? 'is-edge-handle' : ''}`}
           aria-label={youtubeDock.hidden ? 'Bring YouTube player back' : 'Drag YouTube player'}
           title={youtubeDock.hidden ? 'Drag to bring player back' : 'Drag to move player'}
+          aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown H"
+          aria-describedby="youtube-dock-help"
+          aria-pressed={youtubeDock.hidden}
           onPointerDown={beginYoutubeDockDrag}
           onKeyDown={handleYoutubeDockKeyDown}
           onClick={() => { if (youtubeDock.hidden) setYoutubeDock(prev => ({ ...prev, hidden: false })); }}
         >
           <span />
         </button>
+        <span id="youtube-dock-help" className="pw-visually-hidden">Use arrow keys to move or dock the player. Press H to hide it. Focus the edge handle and press Enter or Space to restore it.</span>
         <div className="youtube-player-heading">
           <span>{videoDisplayMode === 'compact' ? 'COMPACT PLAYER' : 'WATCH VIDEO'}</span>
           <div className="youtube-view-switch">
