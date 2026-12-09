@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
+import { classifyRoomPlaybackRow, isCurrentRoomAcknowledgement, claimRoomEndedEvent } from './togetherMode.js';
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
   SkipBack, SkipForward, Shuffle, Repeat, Volume2, VolumeX, ListMusic,
@@ -265,10 +266,15 @@ useEffect(() => {
     // from RPC acknowledgements so stale events and stale responses cannot
     // roll controller ownership backwards.
     const incomingSeq = Number(row.command_seq ?? 0);
-    if (!Number.isFinite(incomingSeq) || incomingSeq < lastRoomCommandSeqRef.current) return false;
-    const shouldApplyPlayback =
-      incomingSeq > lastAppliedRoomPlaybackSeqRef.current ||
-      roomPlaybackNeedsReconcileRef.current;
+    const transition = classifyRoomPlaybackRow({
+      mode: playbackModeRef.current,
+      incomingSeq,
+      lastSeenSeq: lastRoomCommandSeqRef.current,
+      lastAppliedPlaybackSeq: lastAppliedRoomPlaybackSeqRef.current,
+      hasPendingLocalPlayback: roomPlaybackNeedsReconcileRef.current,
+    });
+    if (!transition.accept) return false;
+    const shouldApplyPlayback = transition.applyPlayback;
     lastRoomCommandSeqRef.current = Math.max(lastRoomCommandSeqRef.current, incomingSeq);
     lastAuthoritativeRoomCommandSeqRef.current = Math.max(
       lastAuthoritativeRoomCommandSeqRef.current,
@@ -407,9 +413,10 @@ async function publishRoomCommand(track, position, shouldPlay, commandType, loca
     // An RPC can finish after a newer Realtime event. Its ownership is only
     // accepted if the acknowledgement is at least as new as every state we
     // have already observed.
-    const isCurrentResponse =
-      responseSeq >= lastRoomCommandSeqRef.current &&
-      responseSeq >= lastAuthoritativeRoomCommandSeqRef.current;
+    const isCurrentResponse = isCurrentRoomAcknowledgement(
+      responseSeq,
+      Math.max(lastRoomCommandSeqRef.current, lastAuthoritativeRoomCommandSeqRef.current)
+    );
     if (isCurrentResponse) {
       lastRoomCommandSeqRef.current = responseSeq;
       if (playbackModeRef.current === 'together') {
@@ -907,10 +914,12 @@ useEffect(() => {
     const playerVideoId = player?.getVideoData?.().video_id;
     const endedVideoId = playerVideoId || command?.videoId;
     if (!command?.commandId || !command?.videoId || endedVideoId !== command.videoId) return;
-    const endedKey = `${command.commandSeq}:${command.commandId}:${command.videoId}`;
     const endedTransitions = endedTransitionRef.current;
-    if (endedTransitions.has(endedKey)) return;
-    endedTransitions.add(endedKey);
+    if (!claimRoomEndedEvent(endedTransitions, {
+      commandSeq: command.commandSeq,
+      commandId: command.commandId,
+      videoId: command.videoId,
+    })) return;
     if (endedTransitions.size > 100) endedTransitions.delete(endedTransitions.values().next().value);
     nextTrack();
   };
