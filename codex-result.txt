@@ -1,0 +1,9 @@
+I confirmed the PR branch contains the reported missing `}` in the Like button’s `className`, but that version of `src/App.jsx` is absent from this worktree, which is based on `origin/main`. The corresponding button here is already valid. I made no code changes rather than import unrelated PR changes.
+
+Checks on the provided baseline:
+
+- `npm test` — passed, 12 tests.
+- `npm run build` — could not run; Vite is unavailable because `node_modules` is missing.
+- `git diff --check` — passed.
+
+The syntax fix and build verification remain outstanding on the PR branch. No commit or push was made.
