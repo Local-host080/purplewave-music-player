@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
+import { isAllowedRoomUser } from './roomAuthorization.js';
 import { getYoutubeDockKeyboardState, isTypingTarget } from './youtubeDockKeyboard.js';
 import { clampYoutubeDockPosition, resolveYoutubeDockDragEnd } from './youtubeDockDrag.js';
 import { resolveYoutubePlaybackEvent } from './youtubePlaybackEvents.js';
@@ -21,11 +22,6 @@ const demoTracks = [
 ];
 
 const ROOM_ID = 'purplewave-private';
-const ALLOWED_USER_IDS = [
-  '0f86bdcd-85bd-4f55-b91f-443ed3a5ef7b', // Cuttu
-  'e976d007-5068-4093-bb3b-c469ee345ed4', // You
-];
-
 const thumb = id => `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
 const readStore = (key, fallback) => {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
@@ -298,17 +294,21 @@ useEffect(() => {
 }, []);
 
 useEffect(() => {
+  let active = true;
   supabase.auth.getSession().then(({ data }) => {
-    setSession(data.session);
+    if (active) setSession(data.session);
   });
 
   const { data: listener } = supabase.auth.onAuthStateChange(
     (_event, session) => {
-      setSession(session);
+      if (active) setSession(session);
     }
   );
 
-  return () => listener.subscription.unsubscribe();
+  return () => {
+    active = false;
+    listener.subscription.unsubscribe();
+  };
 }, []);
 
 useEffect(() => {
@@ -317,13 +317,37 @@ useEffect(() => {
     setRoomStatus('Sign in to join the room');
     return;
   }
-  if (!ALLOWED_USER_IDS.includes(session.user.id)) {
+  if (!isAllowedRoomUser(session.user.id)) {
     setRoomStatus('Not authorized for this room');
     setRoomReady(false);
     return;
   }
 
   let active = true;
+
+  const refreshRoomState = async () => {
+    const { data, error } = await supabase
+      .from('pw_room')
+      .select('*')
+      .eq('id', ROOM_ID)
+      .maybeSingle();
+
+    if (!active) return;
+    if (error) {
+      console.error('Could not reload PurpleWave room:', error.message);
+      setRoomReady(false);
+      setRoomStatus('Room connection failed');
+      return;
+    }
+    if (!data) {
+      // A live Realtime subscription is not proof that the room row exists.
+      // Keep Together Mode closed until an authoritative row is observed.
+      setRoomReady(false);
+      setRoomStatus('Together room is not provisioned');
+      return;
+    }
+    applyRoomState(data);
+  };
 
   const applyRoomState = (row) => {
     if (!row || !active || playbackMode !== 'together') return;
@@ -402,9 +426,14 @@ useEffect(() => {
       )
       .subscribe((status) => {
         if (status === 'SUBSCRIBED') {
-          setRoomStatus('Together room connected');
-          setRoomReady(true);
+          // Subscription success only confirms the channel, not that the room
+          // exists or that we loaded its authoritative playback state.
+          setRoomReady(false);
+          setRoomStatus('Checking Together room...');
+          // Close the read-before-subscribe gap and recover state after reconnects.
+          refreshRoomState();
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          setRoomReady(false);
           setRoomStatus('Room connection failed');
         }
       });
@@ -430,7 +459,7 @@ function makeRoomCommandId() {
 }
 
 async function publishRoomCommand(track, position, shouldPlay, commandType) {
-  if (!session?.user?.id || !roomReady) return;
+  if (!isAllowedRoomUser(session?.user?.id) || !roomReady) return;
   const { data, error } = await supabase.rpc('pw_publish_room_command', {
     p_room_id: ROOM_ID,
     p_video_id: track?.id || null,
@@ -633,7 +662,7 @@ const handleLogout = async () => {
 };
 // Load this account's private preferences and favourites from Supabase.
 useEffect(() => {
-  if (!session?.user?.id || !ALLOWED_USER_IDS.includes(session.user.id)) return;
+  if (!session?.user?.id || !isAllowedRoomUser(session.user.id)) return;
   let cancelled = false;
   const loadAccountData = async () => {
     setPreferencesReady(false);
