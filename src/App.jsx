@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { supabase } from './supabaseClient';
 import { getYoutubeDockKeyboardState } from './youtubeDockKeyboard.js';
 import { clampYoutubeDockPosition, resolveYoutubeDockDragEnd } from './youtubeDockDrag.js';
+import { resolveYoutubePlaybackEvent } from './youtubePlaybackEvents.js';
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
   SkipBack, SkipForward, Shuffle, Repeat, Volume2, VolumeX, ListMusic,
@@ -87,6 +88,10 @@ const [loginError, setLoginError] = useState('');
   const playerRef = useRef(null);
   const youtubePlayerRef = useRef(null);
   const lastLoadedVideoRef = useRef(null);
+  // Keep the latest requested track/play intent available to asynchronous YouTube events.
+  // A delayed PAUSED event from the previous video must not cancel a new track load.
+  const activeVideoIdRef = useRef(current?.id || null);
+  const playbackIntentRef = useRef(Boolean(readAppSnapshot().playing));
   const recoveryStateRef = useRef({});
   const lastRoomCommandSeqRef = useRef(-1);
   const apiKey = import.meta.env.VITE_YOUTUBE_API_KEY;
@@ -245,6 +250,12 @@ function endYoutubeDockDrag(event, cancelled = false) {
   if (result.action === 'hide') {
     setYoutubeDock(prev => ({ ...prev, hidden: true, side: result.side }));
   } else if (result.action === 'commit') {
+    // Transfer the live drag coordinates to the committed CSS variables before
+    // dropping the drag class, avoiding a one-frame snap to the previous position.
+    panel?.style.setProperty('--pw-dock-left', `${result.left}px`);
+    panel?.style.setProperty('--pw-dock-top', `${result.top}px`);
+    panel?.style.setProperty('left', `${result.left}px`);
+    panel?.style.setProperty('top', `${result.top}px`);
     setYoutubeDock(prev => ({ ...prev, left: result.left, top: result.top, hidden: false, side: result.side }));
   } else if (result.action === 'restore') {
     setYoutubeDock(prev => ({ ...prev, hidden: false }));
@@ -309,6 +320,7 @@ useEffect(() => {
     lastRoomCommandSeqRef.current = incomingSeq;
 
     if (row.current_video_id) {
+      activeVideoIdRef.current = row.current_video_id;
       const knownTrack = [...demoTracks, ...results].find(
         (track) => track.id === row.current_video_id
       );
@@ -336,6 +348,7 @@ useEffect(() => {
         eventId: row.command_id || `${incomingSeq}-${row.updated_at || ''}`, 
       });
     }
+    playbackIntentRef.current = Boolean(row.is_playing);
     setPlaying(Boolean(row.is_playing));
     setRoomStatus('Together room connected');
     setRoomReady(true);
@@ -465,12 +478,24 @@ useEffect(() => {
           if (current?.id) event.target.cueVideoById({ videoId: current.id, startSeconds: Math.max(0, Number(playbackPosition) || 0) });
         },
         onStateChange: (event) => {
-          if (event.data === window.YT.PlayerState.PLAYING) {
+          const eventVideoId = event.target?.getVideoData?.()?.video_id || null;
+          const action = resolveYoutubePlaybackEvent({
+            state: event.data,
+            playingState: window.YT.PlayerState,
+            activeVideoId: activeVideoIdRef.current,
+            eventVideoId,
+            playbackIntent: playbackIntentRef.current,
+          });
+          if (action === 'ignore') return;
+          if (action === 'playing') {
+            playbackIntentRef.current = true;
             setPlaying(true);
             setNeedsUserPlay(false);
             setPlayerError('');
+          } else if (action === 'paused' || action === 'ended') {
+            playbackIntentRef.current = false;
+            setPlaying(false);
           }
-          if (event.data === window.YT.PlayerState.PAUSED || event.data === window.YT.PlayerState.ENDED) setPlaying(false);
         },
         onError: (event) => {
           const messages = {
@@ -635,10 +660,13 @@ async function changePlaybackMode(mode) {
     const { data, error } = await supabase.from('pw_personal_playback').select('*').eq('user_id', session.user.id).maybeSingle();
     if (error) console.error('Could not load personal playback:', error.message);
     if (data?.current_video_id) {
+      activeVideoIdRef.current = data.current_video_id;
+      playbackIntentRef.current = Boolean(data.is_playing);
       setCurrent({ id: data.current_video_id, title: data.title || 'Saved song', artist: data.artist || '', duration: 'YouTube', thumbnail: data.thumbnail || thumb(data.current_video_id) });
       setPlaybackPosition(Number(data.playback_position) || 0);
       setPlaying(Boolean(data.is_playing));
     } else {
+      playbackIntentRef.current = false;
       setPlaying(false);
       setPlaybackPosition(0);
     }
@@ -661,6 +689,8 @@ async function changePlaybackMode(mode) {
       // Force the YouTube player to load the shared timestamp even when
       // the shared video has the same ID as the previous personal video.
       lastLoadedVideoRef.current = null;
+      activeVideoIdRef.current = data.current_video_id;
+      playbackIntentRef.current = Boolean(data.is_playing);
       setCurrent(found || {
         id: data.current_video_id,
         title: 'Shared YouTube song',
@@ -782,6 +812,8 @@ useEffect(() => {
   }, [activeView, liked, recent, tracks]);
 
   function playTrack(track) {
+    activeVideoIdRef.current = track.id;
+    playbackIntentRef.current = true;
     setPlaybackPosition(0);
     setCurrent(track);
     setCurrentTime(0);
@@ -803,6 +835,8 @@ useEffect(() => {
   function togglePlay() {
     if (!current) return;
     const nextPlaying = !playing;
+    playbackIntentRef.current = nextPlaying;
+    activeVideoIdRef.current = current.id;
     const player = youtubePlayerRef.current;
     // Keep the command inside the real button click, not only in a React effect.
     if (nextPlaying) {
@@ -828,6 +862,8 @@ useEffect(() => {
   function startRemotePlayback() {
     const player = youtubePlayerRef.current;
     if (!player || !current?.id) return;
+    activeVideoIdRef.current = current.id;
+    playbackIntentRef.current = true;
     // This function is called directly from the visible button click.
     if (lastLoadedVideoRef.current !== current.id) {
       lastLoadedVideoRef.current = current.id;
