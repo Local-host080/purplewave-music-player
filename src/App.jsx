@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
+import YoutubeDock from './YoutubeDock.jsx';
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
   SkipBack, SkipForward, Shuffle, Repeat, Volume2, VolumeX, ListMusic,
@@ -79,8 +80,6 @@ const [loginError, setLoginError] = useState('');
   const [playerReady, setPlayerReady] = useState(false);
   const [videoDisplayMode, setVideoDisplayMode] = useState('compact');
   const [youtubeDock, setYoutubeDock] = useState(() => readStore('pw-youtube-dock-v1', { left: null, top: null, hidden: false, side: 'right' }));
-  const youtubeDockRef = useRef(null);
-  const youtubeDragRef = useRef(null);
   const [playerError, setPlayerError] = useState('');
   const [needsUserPlay, setNeedsUserPlay] = useState(false);
   const [remoteSeekRequest, setRemoteSeekRequest] = useState(null);
@@ -149,74 +148,6 @@ function applyRoomPlaybackState(row, sequence, commandId) {
   setPlaying(Boolean(row.is_playing));
 }
 
-
-const clampDockPosition = (left, top) => {
-  const panel = youtubeDockRef.current;
-  const width = panel?.offsetWidth || 252;
-  const height = panel?.offsetHeight || 170;
-  return {
-    left: Math.max(8, Math.min(window.innerWidth - width - 8, left)),
-    top: Math.max(8, Math.min(window.innerHeight - Math.min(height, window.innerHeight - 16) - 8, top)),
-  };
-};
-
-useEffect(() => {
-  try { localStorage.setItem('pw-youtube-dock-v1', JSON.stringify(youtubeDock)); } catch {}
-}, [youtubeDock]);
-
-function beginYoutubeDockDrag(event) {
-  if (event.button !== undefined && event.button !== 0) return;
-  event.preventDefault();
-  const panel = youtubeDockRef.current;
-  if (!panel) return;
-  const rect = panel.getBoundingClientRect();
-  youtubeDragRef.current = {
-    pointerId: event.pointerId,
-    startX: event.clientX,
-    startY: event.clientY,
-    left: rect.left,
-    top: rect.top,
-    moved: false,
-    hiddenAtStart: youtubeDock.hidden,
-  };
-  event.currentTarget.setPointerCapture?.(event.pointerId);
-}
-
-function moveYoutubeDock(event) {
-  const drag = youtubeDragRef.current;
-  if (!drag || (drag.pointerId !== undefined && event.pointerId !== drag.pointerId)) return;
-  const dx = event.clientX - drag.startX;
-  const dy = event.clientY - drag.startY;
-  if (Math.abs(dx) + Math.abs(dy) > 5) drag.moved = true;
-  if (!drag.moved) return;
-  const panel = youtubeDockRef.current;
-  if (!panel) return;
-  const width = panel.offsetWidth || 252;
-  const height = panel.offsetHeight || 170;
-  const left = Math.max(8, Math.min(window.innerWidth - width - 8, drag.left + dx));
-  const top = Math.max(8, Math.min(window.innerHeight - height - 8, drag.top + dy));
-  setYoutubeDock(prev => ({ ...prev, left, top, hidden: false, side: left + width / 2 < window.innerWidth / 2 ? 'left' : 'right' }));
-}
-
-function endYoutubeDockDrag(event) {
-  const drag = youtubeDragRef.current;
-  if (!drag) return;
-  const dx = event.clientX - drag.startX;
-  const panel = youtubeDockRef.current;
-  const width = panel?.offsetWidth || 252;
-  if (Math.abs(dx) > 85) {
-    const side = dx < 0 ? 'left' : 'right';
-    setYoutubeDock(prev => ({ ...prev, hidden: true, side }));
-  } else if (drag.moved && panel) {
-    const rect = panel.getBoundingClientRect();
-    const side = rect.left + width / 2 < window.innerWidth / 2 ? 'left' : 'right';
-    const snappedLeft = side === 'left' ? 8 : Math.max(8, window.innerWidth - width - 8);
-    setYoutubeDock(prev => ({ ...prev, left: snappedLeft, top: Math.max(8, Math.min(window.innerHeight - panel.offsetHeight - 8, rect.top)), hidden: false, side }));
-  } else if (drag.hiddenAtStart) {
-    setYoutubeDock(prev => ({ ...prev, hidden: false }));
-  }
-  youtubeDragRef.current = null;
-}
 
 useEffect(() => {
   supabase.auth.getSession().then(({ data }) => {
@@ -1058,42 +989,7 @@ if (!session) {
 
       {queueOpen && <div className="queue-panel"><div className="queue-header"><strong>Up next</strong><button className="icon-button" onClick={() => setQueueOpen(false)}><X/></button></div><div className="now-playing-label">NOW PLAYING</div>{current && <div className="queue-current"><img src={thumb(current.id)} alt=""/><div><strong>{current.title}</strong><span>{current.artist}</span></div></div>}<div className="now-playing-label">NEXT IN QUEUE</div>{queue.map(t=><button className="queue-item" key={t.id} onClick={() => playTrack(t)}><img src={thumb(t.id)} alt=""/><span>{t.title}<small>{t.artist}</small></span><Play size={15}/></button>)}</div>}
 
-      <section
-        ref={youtubeDockRef}
-        className={`youtube-player-panel ${videoDisplayMode} ${youtubeDock.hidden ? `dock-hidden dock-hidden-${youtubeDock.side}` : ''}`}
-        aria-label="YouTube player"
-        style={youtubeDock.left !== null && youtubeDock.top !== null ? { left: `${youtubeDock.left}px`, top: `${youtubeDock.top}px`, right: 'auto', bottom: 'auto' } : undefined}
-        onPointerMove={moveYoutubeDock}
-        onPointerUp={endYoutubeDockDrag}
-        onPointerCancel={endYoutubeDockDrag}
-      >
-        <button
-          type="button"
-          className={`youtube-dock-handle ${youtubeDock.hidden ? 'is-edge-handle' : ''}`}
-          aria-label={youtubeDock.hidden ? 'Bring YouTube player back' : 'Drag YouTube player'}
-          title={youtubeDock.hidden ? 'Drag to bring player back' : 'Drag to move player'}
-          onPointerDown={beginYoutubeDockDrag}
-          onClick={() => { if (youtubeDock.hidden) setYoutubeDock(prev => ({ ...prev, hidden: false })); }}
-        >
-          <span />
-        </button>
-        <div className="youtube-player-heading">
-          <span>{videoDisplayMode === 'compact' ? 'COMPACT PLAYER' : 'WATCH VIDEO'}</span>
-          <div className="youtube-view-switch">
-            <button className={videoDisplayMode === 'compact' ? 'active' : ''} onClick={() => setVideoDisplayMode('compact')}>Compact</button>
-            <button className={videoDisplayMode === 'watch' ? 'active' : ''} onClick={() => setVideoDisplayMode('watch')}>Watch video</button>
-          </div>
-        </div>
-        <div className="youtube-embed" aria-label="Official YouTube video player"><div ref={playerRef} id="purplewave-youtube-player" /></div>
-        {playerError && <div className="youtube-player-message error" role="status">
-          <span>{playerError}</span>
-          {current?.id && <a href={`https://www.youtube.com/watch?v=${encodeURIComponent(current.id)}`} target="_blank" rel="noreferrer">Open in YouTube</a>}
-        </div>}
-        {!playerError && needsUserPlay && playing && <div className="youtube-player-message" role="status">
-          <span>Tap to start playback on this device.</span>
-          <button onClick={startRemotePlayback}>Tap to play</button>
-        </div>}
-      </section>
+      <YoutubeDock dock={youtubeDock} setDock={setYoutubeDock} mode={videoDisplayMode} setMode={setVideoDisplayMode} playerRef={playerRef} playerError={playerError} current={current} needsUserPlay={needsUserPlay} playing={playing} startRemotePlayback={startRemotePlayback} />
 
       <div className={`player-bar ${playerExpanded ? 'expanded' : ''}`}>
         <div className="player-track" onClick={() => setPlayerExpanded(v => !v)}><img src={current ? thumb(current.id) : ''} alt=""/><div><strong>{current?.title || 'Choose a track'}</strong><span>{current?.artist || 'Your music is waiting'}</span></div><button className={`icon-button like-button ${liked.some(t => t.id === current?.id) ? 'liked' : ''}`} onClick={e => { e.stopPropagation(); current && toggleLike(current); }}><Heart size={18} fill={liked.some(t => t.id === current?.id) ? 'currentColor' : 'none'}/></button></div>
