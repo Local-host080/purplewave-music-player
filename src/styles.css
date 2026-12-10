@@ -1596,3 +1596,89 @@ footer { color: #82768f; padding-bottom: 22px; }
   html { scroll-behavior: auto; }
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+
+/* Now Playing desktop composition fix.
+   The previous grid placed every control in the same implicit row. Give each
+   element an explicit track so the artwork and controls use the viewport. */
+@media (min-width: 1101px) {
+  .mobile-player-overlay {
+    display: grid !important;
+    grid-template-columns: minmax(320px, min(38vw, 460px)) minmax(340px, min(38vw, 500px)) !important;
+    grid-template-rows: auto auto auto auto auto auto !important;
+    align-content: center !important;
+    justify-content: center !important;
+    align-items: center !important;
+    justify-items: stretch !important;
+    column-gap: clamp(44px, 7vw, 112px) !important;
+    row-gap: clamp(12px, 2vh, 22px) !important;
+    padding: 58px clamp(40px, 7vw, 110px) 76px !important;
+    overflow: hidden !important;
+  }
+  .mobile-player-overlay > .eyebrow {
+    grid-column: 1 / -1 !important;
+    grid-row: 1 !important;
+    align-self: end !important;
+    margin: 0 0 14px !important;
+  }
+  .mobile-player-overlay .expanded-art {
+    grid-column: 1 !important;
+    grid-row: 2 / 7 !important;
+    align-self: center !important;
+    justify-self: center !important;
+    width: min(100%, 460px, 54vh) !important;
+    max-width: 460px !important;
+    max-height: 54vh !important;
+    aspect-ratio: 1 !important;
+    object-fit: cover !important;
+  }
+  .mobile-player-overlay h2 {
+    grid-column: 2 !important;
+    grid-row: 2 !important;
+    align-self: end !important;
+    width: 100% !important;
+    margin: 0 !important;
+    font-size: clamp(30px, 3vw, 46px) !important;
+    line-height: 1.08 !important;
+    text-align: left !important;
+  }
+  .mobile-player-overlay > p:not(.embed-note) {
+    grid-column: 2 !important;
+    grid-row: 3 !important;
+    align-self: start !important;
+    width: 100% !important;
+    margin: 0 !important;
+    text-align: left !important;
+  }
+  .mobile-player-overlay .expanded-progress {
+    grid-column: 2 !important;
+    grid-row: 4 !important;
+    align-self: center !important;
+    width: 100% !important;
+    margin: 22px 0 0 !important;
+  }
+  .mobile-player-overlay .expanded-controls {
+    grid-column: 2 !important;
+    grid-row: 5 !important;
+    align-self: center !important;
+    width: 100% !important;
+    justify-content: flex-start !important;
+    margin: 0 !important;
+    gap: clamp(18px, 2.3vw, 34px) !important;
+  }
+  .mobile-player-overlay .expanded-volume {
+    grid-column: 2 !important;
+    grid-row: 6 !important;
+    align-self: start !important;
+    width: min(100%, 340px) !important;
+    margin: 12px 0 0 !important;
+  }
+  .app-shell:has(.mobile-player-overlay) .youtube-player-panel:not(.has-custom-position) {
+    right: 26px !important;
+    left: auto !important;
+    bottom: 24px !important;
+    top: auto !important;
+    transform: none !important;
+    width: 220px !important;
+  }
+}
