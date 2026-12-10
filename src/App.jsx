@@ -4,6 +4,9 @@ import { isAllowedRoomUser } from './roomAuthorization.js';
 import { resolveYoutubePlaybackEvent } from './youtubePlaybackEvents.js';
 import { claimRoomEndedEvent } from './togetherMode.js';
 import YoutubeDock from './YoutubeDock.jsx';
+
+import { createDiagnostics, createPointerDiagnostics, detectBrowser, installBrowserDiagnostics, attachDiagnosticsDownload } from './diagnostics.js';
+
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
   SkipBack, SkipForward, Shuffle, Repeat, Volume2, VolumeX, ListMusic,
@@ -95,6 +98,30 @@ const [loginError, setLoginError] = useState('');
   const handleTrackEndedRef = useRef(null);
   const apiKey = import.meta.env.VITE_YOUTUBE_API_KEY;
   const searchRequestRef = useRef(0);
+  const diagnosticsRef = useRef(null);
+  const pointerDiagnosticsRef = useRef(null);
+  const diagnosticsDownloadRef = useRef(null);
+  const previewDiagnosticsEnabled = import.meta.env.DEV || (import.meta.env.PROD && /\.vercel\.app$/i.test(window.location.hostname) && window.location.hostname !== 'purplewave-music-player.vercel.app');
+  if (previewDiagnosticsEnabled && !diagnosticsRef.current) {
+    const browser = detectBrowser(navigator.userAgent, navigator);
+    diagnosticsRef.current = createDiagnostics({ environment: { browser: browser.browser, platform: browser.platform, viewport: { width: window.innerWidth, height: window.innerHeight }, screen: { width: window.screen?.width || 0, height: window.screen?.height || 0 }, online: navigator.onLine, language: navigator.language, appVersion: import.meta.env.MODE, deployment: window.location.hostname.endsWith('.vercel.app') ? 'vercel-preview' : 'local' } });
+    pointerDiagnosticsRef.current = createPointerDiagnostics(diagnosticsRef.current);
+  }
+  useEffect(() => {
+    const logger = diagnosticsRef.current; if (!logger) return;
+    const removeRuntimeListeners = installBrowserDiagnostics(logger, window);
+    const visibility = () => logger.record('runtime', 'visibility', { state: document.visibilityState });
+    const network = () => logger.record('network', navigator.onLine ? 'online' : 'offline');
+    const resize = () => logger.record('viewport', 'resize', { width: window.innerWidth, height: window.innerHeight, orientation: screen.orientation?.type || 'unknown' });
+    document.addEventListener('visibilitychange', visibility); window.addEventListener('online', network); window.addEventListener('offline', network); window.addEventListener('resize', resize);
+    logger.record('app', 'mounted');
+    return () => { removeRuntimeListeners(); document.removeEventListener('visibilitychange', visibility); window.removeEventListener('online', network); window.removeEventListener('offline', network); window.removeEventListener('resize', resize); };
+  }, []);
+  useEffect(() => {
+    if (!diagnosticsRef.current || !diagnosticsDownloadRef.current) return;
+    return attachDiagnosticsDownload(diagnosticsRef.current, diagnosticsDownloadRef.current, () => ({ playbackMode, roomReady, roomStatus, playerReady, currentVideoId: current?.id || null, playing, viewport: { width: window.innerWidth, height: window.innerHeight }, dock: { hidden: youtubeDock.hidden, side: youtubeDock.side, left: youtubeDock.left, top: youtubeDock.top } }));
+  }, [playbackMode, roomReady, roomStatus, playerReady, current?.id, playing, youtubeDock]);
+
 
 
 useEffect(() => {
@@ -154,6 +181,7 @@ useEffect(() => {
   };
 
   const applyRoomState = (row) => {
+    diagnosticsRef.current?.record('together', 'room-state-received', { sequence: Number(row?.command_seq ?? 0), commandType: row?.command_type || null, videoId: row?.current_video_id || null, isPlaying: Boolean(row?.is_playing), updatedAt: row?.updated_at || null });
     if (!row || !active || playbackMode !== 'together') return;
 
     // Ignore duplicate or out-of-order room events. The database assigns each
@@ -269,6 +297,7 @@ function makeRoomCommandId() {
 }
 
 async function publishRoomCommand(track, position, shouldPlay, commandType) {
+  diagnosticsRef.current?.record('together', 'command-send', { commandType, videoId: track?.id || null, shouldPlay: Boolean(shouldPlay), position: Math.round(Number(position) || 0), roomReady });
   if (!isAllowedRoomUser(session?.user?.id) || !roomReady) return;
   const { data, error } = await supabase.rpc('pw_publish_room_command', {
     p_room_id: ROOM_ID,
@@ -342,6 +371,7 @@ useEffect(() => {
           if (current?.id) event.target.cueVideoById({ videoId: current.id, startSeconds: Math.max(0, Number(playbackPosition) || 0) });
         },
         onStateChange: (event) => {
+          diagnosticsRef.current?.record('youtube', 'player-state', { state: event.data, videoId: event.target?.getVideoData?.()?.video_id || null, currentVideoId: activeVideoIdRef.current, intent: playbackIntentRef.current });
           const eventVideoId = event.target?.getVideoData?.()?.video_id || null;
           const action = resolveYoutubePlaybackEvent({
             state: event.data,
@@ -363,6 +393,7 @@ useEffect(() => {
           }
         },
         onError: (event) => {
+          diagnosticsRef.current?.record('youtube', 'player-error', { code: event.data, videoId: event.target?.getVideoData?.()?.video_id || null });
           const messages = {
             2: 'This YouTube video ID is invalid.',
             5: 'YouTube could not play this video in the embedded player.',
@@ -677,6 +708,7 @@ useEffect(() => {
   }, [activeView, liked, recent, tracks]);
 
   function playTrack(track) {
+    diagnosticsRef.current?.record('playback', 'track-request', { videoId: track?.id || null, source: 'local' });
     activeVideoIdRef.current = track.id;
     playbackIntentRef.current = true;
     setPlaybackPosition(0);
@@ -699,6 +731,7 @@ useEffect(() => {
   }
   function togglePlay() {
     if (!current) return;
+    diagnosticsRef.current?.record('playback', 'play-pause-request', { videoId: current.id, nextPlaying: !playing, mode: playbackMode });
     const nextPlaying = !playing;
     playbackIntentRef.current = nextPlaying;
     activeVideoIdRef.current = current.id;
@@ -758,6 +791,7 @@ useEffect(() => {
   }
 
   function nextTrack() {
+    diagnosticsRef.current?.record('playback', 'next-request', { videoId: current?.id || null, mode: playbackMode, playing });
     const source = queue.length ? queue : tracks;
     const index = source.findIndex(t => t.id === current?.id);
     const next = shuffle ? source[Math.floor(Math.random() * source.length)] : source[(index + 1 + source.length) % source.length];
@@ -784,6 +818,7 @@ useEffect(() => {
     nextTrack();
   };
   function previousTrack() {
+    diagnosticsRef.current?.record('playback', 'previous-request', { videoId: current?.id || null, mode: playbackMode, playing });
     const source = queue.length ? queue : tracks;
     const index = source.findIndex(t => t.id === current?.id);
     playTrack(source[(index - 1 + source.length) % source.length] || tracks[0]);
@@ -841,7 +876,7 @@ useEffect(() => {
 
   const TrackRow = ({ track, index }) => (
     <div className={`track-row ${current?.id === track.id ? 'selected' : ''}`} key={track.id}>
-      <div className="track-index" onClick={() => playTrack(track)}>{current?.id === track.id && playing ? <span className="playing-bars">▮▮</span> : index + 1}</div>
+      <div className="track-index" onClick={() => playTrack(track)}>{current?.id === track.id && playing ? <span className="playing-bars">â–®â–®</span> : index + 1}</div>
       <button className="track-art" onClick={() => playTrack(track)}><img src={track.thumbnail || thumb(track.id)} alt="" /></button>
       <button className="track-name" onClick={() => playTrack(track)}>
         <strong>{track.title}</strong><span>{track.artist}</span>
@@ -869,7 +904,7 @@ if (!session) {
           {loginError && <p className="login-error" role="alert">{loginError}</p>}
           <button className="login-submit" type="submit">Sign in to PurpleWave</button>
         </form>
-        <p className="login-footer"><span>♫</span> Just you, your music, and good vibes.</p>
+        <p className="login-footer"><span>â™«</span> Just you, your music, and good vibes.</p>
       </section>
     </main>
   );
@@ -912,13 +947,14 @@ if (!session) {
           <div className="pw-setting-row"><div><strong>Listening mode</strong><span>Together shares playback with Cuttu. Personal keeps your playback separate.</span></div><div className="pw-mode-buttons"><button className={playbackMode === 'together' ? 'active' : ''} onClick={() => changePlaybackMode('together')}>Together</button><button className={playbackMode === 'personal' ? 'active' : ''} onClick={() => changePlaybackMode('personal')}>Personal</button></div></div>
           <div className="pw-setting-row"><div><strong>Share listening activity</strong><span>{shareActivity ? 'Allow PurpleWave to show your current song when listening presence is added.' : 'Keep your current song hidden from shared listening presence.'}</span></div><button className={`pw-toggle ${shareActivity ? 'on' : ''}`} role="switch" aria-checked={shareActivity} onClick={() => changeActivityPrivacy(!shareActivity)}><span/></button></div>
           <p className="pw-settings-note">Your favourites and listening history are stored in your own account. This privacy choice will be respected when shared listening presence is enabled.</p>
+          {previewDiagnosticsEnabled && <div className="pw-setting-row"><div><strong>Preview diagnostics</strong><span>Session-only report. Export it to share QA evidence; no telemetry is uploaded automatically.</span></div><button ref={diagnosticsDownloadRef} className="sign-out-button" type="button">Export QA report</button></div>}
         </section>}
 
         <div className="content-scroll">
           {activeView === 'Home' ? <>
             <section className="hero-card">
               <div className="hero-copy"><span className="eyebrow"><span className="pulse-dot"/> MADE FOR YOUR MOMENT</span><h1>Find your<br/><em>frequency.</em></h1><p>All the sounds you love, in one place. Press play and let the day unfold.</p><button className="primary-button" onClick={() => playTrack(tracks[0])}><Play size={17} fill="currentColor"/> Start listening</button></div>
-              <div className="hero-visual"><div className="visual-ring ring-one"/><div className="visual-ring ring-two"/><div className="visual-disc"><Disc3 size={112} strokeWidth={1.1}/><span/></div><div className="floating-note note-one">♫</div><div className="floating-note note-two">♪</div><div className="visual-caption">SOUND ON <span>●</span></div></div>
+              <div className="hero-visual"><div className="visual-ring ring-one"/><div className="visual-ring ring-two"/><div className="visual-disc"><Disc3 size={112} strokeWidth={1.1}/><span/></div><div className="floating-note note-one">â™«</div><div className="floating-note note-two">â™ª</div><div className="visual-caption">SOUND ON <span>â—</span></div></div>
             </section>
             <section className="section-block"><div className="section-heading"><div><span className="eyebrow">PICK UP WHERE YOU LEFT OFF</span><h2>Made for you</h2></div><button className="text-button" onClick={() => setActiveView('Your Library')}>See your library</button></div>
               <div className="album-grid">{tracks.slice(0, 4).map((t, i) => <button className="album-card" key={t.id} onClick={() => playTrack(t)}><div className="album-image"><img src={thumb(t.id)} alt=""/><span className="album-play"><Play size={20} fill="currentColor"/></span></div><strong>{t.title}</strong><span>{t.artist}</span></button>)}</div>
@@ -929,7 +965,7 @@ if (!session) {
               {activeView.startsWith('playlist:') ? (() => { const p = playlists.find(x => `playlist:${x.id}` === activeView); const items = p?.ids.map(id => [...tracks, ...liked, ...recent].find(t => t.id === id)).filter(Boolean) || []; return items.length ? <div className="track-list">{items.map((t,i)=><TrackRow track={t} index={i} key={t.id}/>)}</div> : <div className="empty-state"><ListMusic size={32}/><strong>This playlist is ready for a soundtrack.</strong><span>Add songs to it from the queue menu.</span></div>; })() :
               visibleTracks.length ? <div className="track-list">{visibleTracks.map((t,i)=><TrackRow track={t} index={i} key={t.id}/>)}</div> : <div className="empty-state"><Music2 size={32}/><strong>Nothing here just yet.</strong><span>Play a song or save one to build your collection.</span></div>}
             </section>}
-          <footer>Made for listening <span>✦</span> PurpleWave</footer>
+          <footer>Made for listening <span>âœ¦</span> PurpleWave</footer>
         </div>
       </main>
 
