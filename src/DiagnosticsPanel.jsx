@@ -79,6 +79,14 @@ export default function DiagnosticsPanel() {
         record('youtube-dock', 'drag-start', { pointerType: event.pointerType, x: Math.round(event.clientX), y: Math.round(event.clientY) });
       }
     };
+    let lastPointerMoveAt = 0;
+    const onPointerMove = event => {
+      if (!document.querySelector('.youtube-player-panel.is-dragging')) return;
+      const now = Date.now();
+      if (now - lastPointerMoveAt < 120) return;
+      lastPointerMoveAt = now;
+      record('youtube-dock', 'drag-move', { pointerType: event.pointerType, x: Math.round(event.clientX), y: Math.round(event.clientY) });
+    };
     const onPointerUp = event => {
       if (event.target.closest?.('.youtube-player-panel') || document.querySelector('.youtube-player-panel.is-dragging')) {
         record('youtube-dock', 'pointer-end', { pointerType: event.pointerType, x: Math.round(event.clientX), y: Math.round(event.clientY) });
@@ -94,6 +102,7 @@ export default function DiagnosticsPanel() {
     window.addEventListener('online', onNetwork);
     window.addEventListener('offline', onNetwork);
     window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('pointermove', onPointerMove, true);
     window.addEventListener('pointerup', onPointerUp, true);
     document.addEventListener('visibilitychange', onVisibility);
     document.addEventListener('click', onClick, true);
@@ -105,6 +114,7 @@ export default function DiagnosticsPanel() {
       window.removeEventListener('online', onNetwork);
       window.removeEventListener('offline', onNetwork);
       window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('pointermove', onPointerMove, true);
       window.removeEventListener('pointerup', onPointerUp, true);
       document.removeEventListener('visibilitychange', onVisibility);
       document.removeEventListener('click', onClick, true);
