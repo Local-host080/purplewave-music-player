@@ -156,7 +156,10 @@ export function attachDiagnosticsDownload(diagnostics, button, getContext = () =
     const anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = `purplewave-diagnostics-${diagnostics.sessionId}.json`;
+    anchor.hidden = true;
+    document.body.appendChild(anchor);
     anchor.click();
+    anchor.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   button.addEventListener('click', onClick);
