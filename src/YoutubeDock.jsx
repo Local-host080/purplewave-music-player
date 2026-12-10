@@ -1,23 +1,60 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
 
 /** Floating YouTube dock. Playback's iframe stays mounted across every dock transition. */
-export default function YoutubeDock({ dock, setDock, mode, setMode, playerRef, playerError, current, needsUserPlay, playing, startRemotePlayback }) {
+export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, playerExpanded, playerRef, playerError, current, needsUserPlay, playing, startRemotePlayback }) {
   const panelRef = useRef(null);
   const dragRef = useRef(null);
+  const layoutStateRef = useRef({ mode, activeView, playerExpanded });
+  layoutStateRef.current = { mode, activeView, playerExpanded };
 
   const clamp = (left, top) => {
     const panel = panelRef.current;
-    const width = panel?.offsetWidth || (mode === 'watch' ? 394 : 252);
-    const height = panel?.offsetHeight || (mode === 'watch' ? 260 : 190);
+    const width = panel?.offsetWidth || (layoutStateRef.current.mode === 'watch' ? 394 : 252);
+    const height = panel?.offsetHeight || (layoutStateRef.current.mode === 'watch' ? 260 : 190);
     const css = getComputedStyle(document.documentElement);
     const inset = key => Math.max(0, parseFloat(css.getPropertyValue(key)) || 0);
+    const shell = panel?.closest('.app-shell');
+    const topbar = shell?.querySelector('.topbar');
     const minLeft = 8 + inset('--pw-safe-left');
-    const minTop = 8 + inset('--pw-safe-top');
+    let minTop = 8 + inset('--pw-safe-top');
     const maxLeft = Math.max(minLeft, innerWidth - width - 8 - inset('--pw-safe-right'));
     const playbackBarClearance = (innerWidth <= 760 ? 76 : 88) + 20 + inset('--pw-safe-bottom');
-    const maxTop = Math.max(minTop, innerHeight - height - playbackBarClearance);
+    let maxTop = Math.max(minTop, innerHeight - height - playbackBarClearance);
+    if (shell?.dataset.view === 'Home' && shell.dataset.playerExpanded !== 'true') {
+      const headerBottom = topbar?.getBoundingClientRect().bottom || topbar?.offsetHeight || 105;
+      const zoneHeight = parseFloat(shell.style.getPropertyValue('--pw-home-dock-zone')) || (layoutStateRef.current.mode === 'watch' ? 270 : 178);
+      minTop = headerBottom + inset('--pw-safe-top') + 8;
+      maxTop = Math.max(minTop, headerBottom + zoneHeight - height - 8);
+    } else if (shell?.dataset.playerExpanded === 'true') {
+      const reserved = parseFloat(shell.style.getPropertyValue('--pw-expanded-dock-reserve')) || 320;
+      minTop = Math.max(minTop, innerHeight - reserved);
+      maxTop = Math.max(minTop, innerHeight - height - playbackBarClearance);
+    }
     return { left: Math.max(minLeft, Math.min(maxLeft, left)), top: Math.max(minTop, Math.min(maxTop, top)) };
   };
+
+  const syncLayoutVariables = () => {
+    const shell = panelRef.current?.closest('.app-shell');
+    if (!shell) return;
+    const topbar = shell.querySelector('.topbar');
+    const css = getComputedStyle(document.documentElement);
+    const safeTop = Math.max(0, parseFloat(css.getPropertyValue('--pw-safe-top')) || 0);
+    const headerBottom = topbar?.getBoundingClientRect().bottom || topbar?.offsetHeight || 105;
+    const compactZone = 202;
+    const watchZone = innerWidth <= 760 ? 244 : 272;
+    shell.style.setProperty('--pw-home-dock-top', `${headerBottom + safeTop + 8}px`);
+    shell.style.setProperty('--pw-home-dock-zone', `${layoutStateRef.current.mode === 'watch' ? watchZone : compactZone}px`);
+    shell.style.setProperty('--pw-expanded-dock-reserve', `${innerWidth <= 760 ? 300 : 310}px`);
+  };
+
+  useLayoutEffect(() => {
+    syncLayoutVariables();
+    setDock(prev => {
+      if (prev.hidden || prev.left === null || prev.top === null) return prev;
+      const next = clamp(prev.left, prev.top);
+      return next.left === prev.left && next.top === prev.top ? prev : { ...prev, ...next };
+    });
+  }, [mode, activeView, playerExpanded]);
 
   useEffect(() => { try { localStorage.setItem('pw-youtube-dock-v1', JSON.stringify(dock)); } catch {} }, [dock]);
 
@@ -108,16 +145,21 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, playerRef, p
   };
 
   useEffect(() => {
-    const reclamp = () => setDock(prev => {
+    const reclamp = () => {
+      syncLayoutVariables();
+      setDock(prev => {
       if (prev.hidden || prev.left === null || prev.top === null) return prev;
       const next = clamp(prev.left, prev.top);
       return next.left === prev.left && next.top === prev.top ? prev : { ...prev, ...next };
-    });
+      });
+    };
     window.addEventListener('resize', reclamp);
     window.addEventListener('orientationchange', reclamp);
     window.visualViewport?.addEventListener('resize', reclamp);
-    const observer = typeof ResizeObserver !== 'undefined' && panelRef.current ? new ResizeObserver(reclamp) : null;
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(reclamp) : null;
     if (observer && panelRef.current) observer.observe(panelRef.current);
+    const topbar = panelRef.current?.closest('.app-shell')?.querySelector('.topbar');
+    if (observer && topbar) observer.observe(topbar);
     return () => {
       window.removeEventListener('resize', reclamp);
       window.removeEventListener('orientationchange', reclamp);
