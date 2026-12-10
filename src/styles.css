@@ -1757,3 +1757,32 @@ footer { color: #82768f; padding-bottom: 22px; }
   }
   .mobile-player-overlay { row-gap: 8px !important; }
 }
+
+
+/* Tablet header wrap: keep account actions inside the available main-column width. */
+@media (min-width: 761px) and (max-width: 900px) {
+  .topbar {
+    height: auto;
+    min-height: 94px;
+    flex-wrap: wrap;
+    gap: 10px 12px;
+    padding: 14px 18px;
+  }
+  .top-greeting {
+    flex: 1 1 150px;
+    min-width: 0;
+  }
+  .topbar .search-box {
+    order: 5;
+    flex: 1 0 100%;
+    width: 100%;
+    max-width: none;
+  }
+  .topbar .avatar {
+    margin-left: auto;
+    flex: 0 0 36px;
+  }
+  .topbar .sign-out-button {
+    flex: 0 0 auto;
+  }
+}
