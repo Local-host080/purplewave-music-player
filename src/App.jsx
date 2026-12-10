@@ -263,6 +263,7 @@ useEffect(() => {
         (payload) => applyRoomState(payload.new)
       )
       .subscribe((status) => {
+        diagnosticsRef.current?.record('together', 'channel-status', { status });
         if (status === 'SUBSCRIBED') {
           // Subscription success only confirms the channel, not that the room
           // exists or that we loaded its authoritative playback state.
@@ -364,6 +365,7 @@ useEffect(() => {
       },
       events: {
         onReady: (event) => {
+          diagnosticsRef.current?.record('youtube', 'player-ready', { videoId: current?.id || null });
           setPlayerReady(true);
           setPlayerError('');
           event.target.setVolume(muted ? 0 : volume);
@@ -391,6 +393,10 @@ useEffect(() => {
             setPlaying(false);
             if (action === 'ended') handleTrackEndedRef.current?.(event.target);
           }
+        },
+        onAutoplayBlocked: () => {
+          diagnosticsRef.current?.record('youtube', 'autoplay-blocked', { videoId: activeVideoIdRef.current, intent: playbackIntentRef.current });
+          setNeedsUserPlay(true);
         },
         onError: (event) => {
           diagnosticsRef.current?.record('youtube', 'player-error', { code: event.data, videoId: event.target?.getVideoData?.()?.video_id || null });
@@ -549,6 +555,7 @@ async function savePreferences(next = {}) {
 
 async function changePlaybackMode(mode) {
   if (mode === playbackMode) return;
+  diagnosticsRef.current?.record('mode', 'change-request', { from: playbackMode, to: mode });
   const ok = await savePreferences({ playback_mode: mode });
   if (!ok) return;
   setPlaybackMode(mode);
