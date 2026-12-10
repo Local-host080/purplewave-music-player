@@ -13,6 +13,13 @@ test('sanitizes secrets, form values, nested objects and limits depth', () => {
   assert.deepEqual(clean, { trackId: 'yt123', nested: { ok: true } });
 });
 
+test('redacts sensitive patterns inside error strings', () => {
+  const clean = sanitizeDiagnosticData({ message: 'failed for private@example.com Bearer abc.def.ghi?token=xyz' });
+  assert.equal(clean.message.includes('private@example.com'), false);
+  assert.equal(clean.message.includes('abc.def.ghi'), false);
+  assert.equal(clean.message.includes('token=xyz'), false);
+});
+
 test('keeps bounded ordered events and exports a stable report', () => {
   let time = 1000;
   const logger = createDiagnostics({ now: () => time++, maxEvents: 50, sessionId: 'qa-test' });
