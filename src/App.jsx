@@ -120,7 +120,7 @@ const [loginError, setLoginError] = useState('');
   useEffect(() => {
     if (!diagnosticsRef.current || !diagnosticsDownloadRef.current) return;
     return attachDiagnosticsDownload(diagnosticsRef.current, diagnosticsDownloadRef.current, () => ({ playbackMode, roomReady, roomStatus, playerReady, currentVideoId: current?.id || null, playing, viewport: { width: window.innerWidth, height: window.innerHeight }, dock: { hidden: youtubeDock.hidden, side: youtubeDock.side, left: youtubeDock.left, top: youtubeDock.top } }));
-  }, [playbackMode, roomReady, roomStatus, playerReady, current?.id, playing, youtubeDock]);
+  }, [settingsOpen, playbackMode, roomReady, roomStatus, playerReady, current?.id, playing, youtubeDock]);
 
 
 
