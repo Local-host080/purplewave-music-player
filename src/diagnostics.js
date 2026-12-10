@@ -22,10 +22,17 @@ export function detectBrowser(ua = '', globals = {}) {
   return { browser, platform };
 }
 
+function sanitizeString(value) {
+  return String(value).slice(0, 500)
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/gi, '[redacted-email]')
+    .replace(/Bearer\\s+[A-Za-z0-9._~+\\/-]+=*/gi, 'Bearer [redacted]')
+    .replace(/([?&](?:token|key|secret|code|auth|password)=)[^&#\\s]*/gi, '$1[redacted]');
+}
+
 export function sanitizeDiagnosticData(value, depth = 0) {
   if (depth > 5) return '[depth-limited]';
   if (value === null || typeof value === 'boolean' || typeof value === 'number') return value;
-  if (typeof value === 'string') return value.slice(0, 500);
+  if (typeof value === 'string') return sanitizeString(value);
   if (Array.isArray(value)) return value.slice(0, 30).map(item => sanitizeDiagnosticData(item, depth + 1));
   if (typeof value !== 'object') return undefined;
   const output = {};
