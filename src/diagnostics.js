@@ -24,9 +24,9 @@ export function detectBrowser(ua = '', globals = {}) {
 
 function sanitizeString(value) {
   return String(value).slice(0, 500)
-    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/gi, '[redacted-email]')
-    .replace(/Bearer\\s+[A-Za-z0-9._~+\\/-]+=*/gi, 'Bearer [redacted]')
-    .replace(/([?&](?:token|key|secret|code|auth|password)=)[^&#\\s]*/gi, '$1[redacted]');
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+\/-]+=*/gi, 'Bearer [redacted]')
+    .replace(/([?&](?:token|key|secret|code|auth|password)=)[^&#\s]*/gi, '$1[redacted]');
 }
 
 export function sanitizeDiagnosticData(value, depth = 0) {
