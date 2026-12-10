@@ -1052,20 +1052,16 @@
   transition: box-shadow .2s ease, border-color .2s ease;
 }
 .youtube-player-panel .youtube-dock-handle {
-  position: absolute;
-  z-index: 5;
-  top: 50%;
-  left: -13px;
-  transform: translateY(-50%);
-  width: 25px;
-  height: 58px;
+  position: relative;
+  width: 26px;
+  height: 26px;
   display: grid;
   place-items: center;
   padding: 0;
   border: 1px solid rgba(215,190,255,.32);
-  border-radius: 13px 0 0 13px;
+  border-radius: 7px;
   background: rgba(34,24,49,.98);
-  box-shadow: -5px 0 16px rgba(0,0,0,.24);
+  box-shadow: 0 2px 8px rgba(0,0,0,.2);
   cursor: grab;
   touch-action: none;
 }
@@ -1073,7 +1069,7 @@
 .youtube-player-panel .youtube-dock-handle span {
   display: block;
   width: 3px;
-  height: 25px;
+  height: 14px;
   border-radius: 4px;
   background: #c5a6f5;
   box-shadow: 5px 0 0 rgba(197,166,245,.55);
@@ -1088,6 +1084,10 @@
   transform: translateX(calc(100% - 19px)) !important;
 }
 .youtube-player-panel.dock-hidden .youtube-dock-handle {
+  position: absolute;
+  z-index: 5;
+  top: 50%;
+  transform: translateY(-50%);
   left: auto;
   right: -1px;
   width: 20px;
@@ -1136,7 +1136,7 @@
   top: var(--pw-drag-top) !important;
   right: auto !important;
   bottom: auto !important;
-  transform: none !important;
+  transform: translate3d(var(--pw-drag-x, 0px), var(--pw-drag-y, 0px), 0) !important;
   transition: none !important;
 }
 .youtube-player-panel[style*="--pw-dock-left"] {
@@ -1144,7 +1144,6 @@
   top: var(--pw-dock-top) !important;
   right: auto !important;
   bottom: auto !important;
-  transform: none !important;
 }
 .app-shell:has(.mobile-player-overlay) .youtube-player-panel:not([style*="--pw-dock-left"]) {
   bottom: calc(96px + env(safe-area-inset-bottom)) !important;
@@ -1155,21 +1154,6 @@
   top: var(--pw-dock-top) !important;
   right: auto !important;
   bottom: auto !important;
-  transform: none !important;
-}
-.youtube-player-panel.is-dragging[style*="--pw-drag-left"] {
-  left: var(--pw-drag-left) !important;
-  top: var(--pw-drag-top) !important;
-  right: auto !important;
-  bottom: auto !important;
-  transform: none !important;
-}
-.app-shell:has(.mobile-player-overlay) .youtube-player-panel.is-dragging {
-  left: var(--pw-drag-left) !important;
-  top: var(--pw-drag-top) !important;
-  right: auto !important;
-  bottom: auto !important;
-  transform: none !important;
 }
 .youtube-player-panel .youtube-embed {
   max-height: min(42dvh, 280px);
@@ -1274,7 +1258,6 @@
   top: var(--pw-drag-top) !important;
   right: auto !important;
   bottom: auto !important;
-  transform: none !important;
 }
 .app-shell[data-view="Home"] .youtube-player-panel[style*="--pw-dock-left"] {
   left: var(--pw-dock-left) !important;
@@ -1288,7 +1271,6 @@
   top: var(--pw-drag-top) !important;
   right: auto !important;
   bottom: auto !important;
-  transform: none !important;
 }
 .app-shell[data-player-expanded="true"] .youtube-player-panel[style*="--pw-dock-left"] {
   left: var(--pw-dock-left) !important;
@@ -1304,4 +1286,31 @@
 .app-shell[data-view="Home"] .youtube-player-panel.dock-hidden-right,
 .app-shell[data-player-expanded="true"] .youtube-player-panel.dock-hidden-right {
   transform: translateX(calc(100% - 19px)) !important;
+}
+
+/* Keep the dock header focused on the mode choices and a small, clear drag grip. */
+.youtube-player-panel .youtube-player-heading {
+  justify-content: flex-end;
+  margin: 0 0 7px;
+}
+.youtube-player-panel .youtube-view-switch {
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid rgba(207,177,255,.14);
+  background: rgba(12,9,18,.72);
+}
+.youtube-player-panel .youtube-view-switch button {
+  min-height: 26px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 8px;
+}
+.youtube-player-panel .youtube-view-switch button.active {
+  background: #a77be8;
+  color: #1b1326;
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.12);
+}
+.app-shell[data-view="Home"] .youtube-player-panel.is-dragging,
+.app-shell[data-player-expanded="true"] .youtube-player-panel.is-dragging {
+  transform: translate3d(var(--pw-drag-x, 0px), var(--pw-drag-y, 0px), 0) !important;
 }

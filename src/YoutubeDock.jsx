@@ -69,6 +69,8 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     drag.panel.classList.remove('is-dragging');
     drag.panel.style.removeProperty('--pw-drag-left');
     drag.panel.style.removeProperty('--pw-drag-top');
+    drag.panel.style.removeProperty('--pw-drag-x');
+    drag.panel.style.removeProperty('--pw-drag-y');
     try {
       if (drag.pointerId !== undefined && drag.handle?.hasPointerCapture?.(drag.pointerId)) {
         drag.handle.releasePointerCapture?.(drag.pointerId);
@@ -93,10 +95,10 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
         && Math.abs(dx) > 85
         && Math.abs(dx) > Math.abs(dy) * 1.2
         && ((dx < 0 && position.left <= 24) || (dx > 0 && position.left + width >= innerWidth - 24));
-      if (swipeAway) setDock(prev => ({ ...prev, hidden: true, side: dx < 0 ? 'left' : 'right' }));
-      else {
-        setDock(prev => ({ ...prev, ...position, hidden: false, side: position.left + width / 2 < innerWidth / 2 ? 'left' : 'right' }));
-      }
+      // Keep the rendered coordinates in sync before transient drag styles are removed.
+      drag.panel.style.setProperty('--pw-dock-left', `${position.left}px`);
+      drag.panel.style.setProperty('--pw-dock-top', `${position.top}px`);
+      setDock(prev => ({ ...prev, ...position, hidden: swipeAway, side: swipeAway ? (dx < 0 ? 'left' : 'right') : position.left + width / 2 < innerWidth / 2 ? 'left' : 'right' }));
     } else if (drag.hiddenAtStart) setDock(prev => ({ ...prev, hidden: false }));
     cleanup(drag);
   };
@@ -111,8 +113,8 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     if (Math.abs(dx) + Math.abs(dy) > 5) drag.moved = true;
     if (!drag.moved) return;
     const position = clamp(drag.left + dx, drag.top + dy);
-    drag.panel.style.setProperty('--pw-drag-left', `${position.left}px`);
-    drag.panel.style.setProperty('--pw-drag-top', `${position.top}px`);
+    drag.panel.style.setProperty('--pw-drag-x', `${position.left - drag.left}px`);
+    drag.panel.style.setProperty('--pw-drag-y', `${position.top - drag.top}px`);
   };
   const cancel = event => finish(event, true);
 
@@ -132,8 +134,12 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     drag.visibility = () => { if (document.visibilityState === 'hidden') drag.interrupt(); };
     dragRef.current = drag;
     panel.classList.add('is-dragging');
+    panel.style.setProperty('--pw-dock-left', `${left}px`);
+    panel.style.setProperty('--pw-dock-top', `${top}px`);
     panel.style.setProperty('--pw-drag-left', `${left}px`);
     panel.style.setProperty('--pw-drag-top', `${top}px`);
+    panel.style.setProperty('--pw-drag-x', '0px');
+    panel.style.setProperty('--pw-drag-y', '0px');
     if (dock.hidden) setDock(prev => ({ ...prev, left, top, hidden: false }));
     event.currentTarget.setPointerCapture?.(event.pointerId);
     window.addEventListener('pointermove', drag.move);
@@ -170,8 +176,7 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
   }, []);
 
   return <section ref={panelRef} className={`youtube-player-panel ${mode} ${dock.hidden ? `dock-hidden dock-hidden-${dock.side}` : ''}`} aria-label="YouTube player" style={dock.left !== null && dock.top !== null ? { '--pw-dock-left': `${dock.left}px`, '--pw-dock-top': `${dock.top}px` } : undefined}>
-    <button type="button" className={`youtube-dock-handle ${dock.hidden ? 'is-edge-handle' : ''}`} aria-label={dock.hidden ? 'Bring YouTube player back' : 'Drag YouTube player'} title={dock.hidden ? 'Drag to bring player back' : 'Drag to move player'} onPointerDown={begin} onClick={() => { if (dock.hidden) setDock(prev => ({ ...prev, hidden: false })); }}><span /></button>
-    <div className="youtube-player-heading"><span>{mode === 'compact' ? 'COMPACT PLAYER' : 'WATCH VIDEO'}</span><div className="youtube-view-switch"><button className={mode === 'compact' ? 'active' : ''} onClick={() => setMode('compact')}>Compact</button><button className={mode === 'watch' ? 'active' : ''} onClick={() => setMode('watch')}>Watch video</button></div></div>
+    <div className="youtube-player-heading"><button type="button" className={`youtube-dock-handle ${dock.hidden ? 'is-edge-handle' : ''}`} aria-label={dock.hidden ? 'Bring YouTube player back' : 'Drag YouTube player'} title={dock.hidden ? 'Drag to bring player back' : 'Drag to move player'} onPointerDown={begin} onClick={() => { if (dock.hidden) setDock(prev => ({ ...prev, hidden: false })); }}><span /></button><div className="youtube-view-switch"><button className={mode === 'compact' ? 'active' : ''} onClick={() => setMode('compact')}>Compact</button><button className={mode === 'watch' ? 'active' : ''} onClick={() => setMode('watch')}>Watch video</button></div></div>
     <div className="youtube-embed" aria-label="Official YouTube video player"><div ref={playerRef} id="purplewave-youtube-player" /></div>
     {playerError && <div className="youtube-player-message error" role="status"><span>{playerError}</span>{current?.id && <a href={`https://www.youtube.com/watch?v=${encodeURIComponent(current.id)}`} target="_blank" rel="noreferrer">Open in YouTube</a>}</div>}
     {!playerError && needsUserPlay && playing && <div className="youtube-player-message" role="status"><span>Tap to start playback on this device.</span><button onClick={startRemotePlayback}>Tap to play</button></div>}

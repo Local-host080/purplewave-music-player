@@ -54,7 +54,11 @@ beforeEach(() => {
       const width = this.offsetWidth, height = this.offsetHeight;
       const customLeft = parseFloat(this.style.getPropertyValue('--pw-drag-left') || this.style.getPropertyValue('--pw-dock-left'));
       const customTop = parseFloat(this.style.getPropertyValue('--pw-drag-top') || this.style.getPropertyValue('--pw-dock-top'));
-      if (Number.isFinite(customLeft) && Number.isFinite(customTop)) return rect(customLeft, customTop, width, height);
+      if (Number.isFinite(customLeft) && Number.isFinite(customTop)) {
+        const dragX = parseFloat(this.style.getPropertyValue('--pw-drag-x')) || 0;
+        const dragY = parseFloat(this.style.getPropertyValue('--pw-drag-y')) || 0;
+        return rect(customLeft + dragX, customTop + dragY, width, height);
+      }
       if (shell?.dataset.view === 'Home' && shell.dataset.playerExpanded !== 'true') {
         return rect(window.innerWidth - width - 16, parseFloat(shell.style.getPropertyValue('--pw-home-dock-top')) || 113, width, height);
       }
@@ -105,13 +109,29 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('YoutubeDock pointer lifecycle', () => {
+  it('keeps the drag affordance in the header, clear of iframe controls', () => {
+    render(<Harness />);
+    const handle = screen.getByRole('button', { name: /drag youtube player/i });
+    const iframeHost = document.getElementById('purplewave-youtube-player');
+    expect(handle.parentElement).toBe(screen.getByLabelText('YouTube player').querySelector('.youtube-player-heading'));
+    expect(handle.contains(iframeHost)).toBe(false);
+    expect(iframeHost.closest('.youtube-dock-handle')).toBeNull();
+  });
+
   it('retains the dropped touch position after release (regression for #33)', async () => {
     render(<Harness />);
+    const panel = screen.getByLabelText('YouTube player');
+    const iframeHost = document.getElementById('purplewave-youtube-player');
     beginAndMove();
-    pointer(window, 'pointerup', { clientX: 300, clientY: 210 });
-    await waitFor(() => expect(readDock()).toMatchObject({ left: 250, top: 170, hidden: false }));
-    expect(screen.getByLabelText('YouTube player').style.getPropertyValue('--pw-dock-left')).toBe('250px');
-    expect(screen.getByLabelText('YouTube player').style.getPropertyValue('--pw-dock-top')).toBe('170px');
+    expect(panel.style.getPropertyValue('--pw-drag-x')).toBe('50px');
+    expect(panel.getBoundingClientRect().left).toBe(250);
+    pointer(window, 'pointerup', { clientX: 315, clientY: 225 });
+    expect(panel.getBoundingClientRect().left).toBe(265);
+    await waitFor(() => expect(readDock()).toMatchObject({ left: 265, top: 185, hidden: false }));
+    expect(panel.style.getPropertyValue('--pw-dock-left')).toBe('265px');
+    expect(panel.style.getPropertyValue('--pw-dock-top')).toBe('185px');
+    expect(panel.style.getPropertyValue('--pw-drag-x')).toBe('');
+    expect(document.getElementById('purplewave-youtube-player')).toBe(iframeHost);
   });
 
   it.each(['mouse', 'pen'])('supports %s drags', async pointerType => {
@@ -215,6 +235,7 @@ describe('YoutubeDock pointer lifecycle', () => {
     ['phone', 390, 844],
     ['tablet portrait', 820, 1180],
     ['tablet landscape', 1180, 820],
+    ['desktop', 1440, 900],
   ])('keeps the Home player shelf clear of hero and cards on %s', async (_label, width, height) => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
@@ -235,6 +256,7 @@ describe('YoutubeDock pointer lifecycle', () => {
     ['phone', 390, 844],
     ['tablet portrait', 820, 1180],
     ['tablet landscape', 1180, 820],
+    ['desktop', 1440, 900],
   ])('keeps Now Playing controls and playback bar clear on %s in Compact and Watch Video', async (_label, width, height) => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
