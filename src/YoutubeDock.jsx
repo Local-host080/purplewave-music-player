@@ -1,0 +1,203 @@
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
+import { getYoutubeDockKeyboardState, isTypingTarget } from './youtubeDockKeyboard.js';
+
+/** Floating YouTube dock. Playback's iframe stays mounted across every dock transition. */
+export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, playerExpanded, playerRef, playerError, current, needsUserPlay, playing, startRemotePlayback }) {
+  const panelRef = useRef(null);
+  const dragRef = useRef(null);
+  const layoutStateRef = useRef({ mode, activeView, playerExpanded });
+  layoutStateRef.current = { mode, activeView, playerExpanded };
+
+  const clamp = (left, top) => {
+    const panel = panelRef.current;
+    const width = panel?.offsetWidth || (layoutStateRef.current.mode === 'watch' ? 394 : 252);
+    const height = panel?.offsetHeight || (layoutStateRef.current.mode === 'watch' ? 260 : 190);
+    const css = getComputedStyle(document.documentElement);
+    const inset = key => Math.max(0, parseFloat(css.getPropertyValue(key)) || 0);
+    const shell = panel?.closest('.app-shell');
+    const topbar = shell?.querySelector('.topbar');
+    const minLeft = 8 + inset('--pw-safe-left');
+    let minTop = 8 + inset('--pw-safe-top');
+    const maxLeft = Math.max(minLeft, innerWidth - width - 8 - inset('--pw-safe-right'));
+    const playbackBarClearance = (innerWidth <= 760 ? 76 : 88) + 20 + inset('--pw-safe-bottom');
+    let maxTop = Math.max(minTop, innerHeight - height - playbackBarClearance);
+    if (shell?.dataset.view === 'Home' && shell.dataset.playerExpanded !== 'true') {
+      const headerBottom = topbar?.getBoundingClientRect().bottom || topbar?.offsetHeight || 105;
+      const zoneHeight = parseFloat(shell.style.getPropertyValue('--pw-home-dock-zone')) || (layoutStateRef.current.mode === 'watch' ? 270 : 178);
+      minTop = headerBottom + inset('--pw-safe-top') + 8;
+      maxTop = Math.max(minTop, headerBottom + zoneHeight - height - 8);
+    } else if (shell?.dataset.playerExpanded === 'true') {
+      const reserved = parseFloat(shell.style.getPropertyValue('--pw-expanded-dock-reserve')) || 320;
+      minTop = Math.max(minTop, innerHeight - reserved);
+      maxTop = Math.max(minTop, innerHeight - height - playbackBarClearance);
+    }
+    return { left: Math.max(minLeft, Math.min(maxLeft, left)), top: Math.max(minTop, Math.min(maxTop, top)) };
+  };
+
+  const syncLayoutVariables = () => {
+    const shell = panelRef.current?.closest('.app-shell');
+    if (!shell) return;
+    const topbar = shell.querySelector('.topbar');
+    const css = getComputedStyle(document.documentElement);
+    const safeTop = Math.max(0, parseFloat(css.getPropertyValue('--pw-safe-top')) || 0);
+    const headerBottom = topbar?.getBoundingClientRect().bottom || topbar?.offsetHeight || 105;
+    const compactZone = 202;
+    const watchZone = innerWidth <= 760 ? 244 : 272;
+    shell.style.setProperty('--pw-home-dock-top', `${headerBottom + safeTop + 8}px`);
+    shell.style.setProperty('--pw-home-dock-zone', `${layoutStateRef.current.mode === 'watch' ? watchZone : compactZone}px`);
+    shell.style.setProperty('--pw-expanded-dock-reserve', `${innerWidth <= 760 ? 300 : 310}px`);
+  };
+
+  const handleKeyDown = event => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'h', 'H'].includes(event.key)) return;
+    if (isTypingTarget(event.target) || event.altKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const panel = panelRef.current;
+    const rect = panel?.getBoundingClientRect();
+    const next = getYoutubeDockKeyboardState(
+      dock,
+      event.key,
+      { width: innerWidth, height: innerHeight },
+      { width: panel?.offsetWidth || rect?.width || 252, height: panel?.offsetHeight || rect?.height || 170 },
+      event.shiftKey
+    );
+    if (next) setDock(next);
+  };
+
+  useLayoutEffect(() => {
+    syncLayoutVariables();
+    setDock(prev => {
+      if (prev.hidden || prev.left === null || prev.top === null) return prev;
+      const next = clamp(prev.left, prev.top);
+      return next.left === prev.left && next.top === prev.top ? prev : { ...prev, ...next };
+    });
+  }, [mode, activeView, playerExpanded]);
+
+  useEffect(() => { try { localStorage.setItem('pw-youtube-dock-v1', JSON.stringify(dock)); } catch {} }, [dock]);
+
+  const cleanup = drag => {
+    if (!drag) return;
+    window.removeEventListener('pointermove', drag.move);
+    window.removeEventListener('pointerup', drag.end);
+    window.removeEventListener('pointercancel', drag.cancel);
+    window.removeEventListener('lostpointercapture', drag.interrupt);
+    window.removeEventListener('blur', drag.interrupt);
+    document.removeEventListener('visibilitychange', drag.visibility);
+    drag.panel.classList.remove('is-dragging');
+    drag.panel.style.removeProperty('--pw-drag-left');
+    drag.panel.style.removeProperty('--pw-drag-top');
+    drag.panel.style.removeProperty('--pw-drag-x');
+    drag.panel.style.removeProperty('--pw-drag-y');
+    try {
+      if (drag.pointerId !== undefined && drag.handle?.hasPointerCapture?.(drag.pointerId)) {
+        drag.handle.releasePointerCapture?.(drag.pointerId);
+      }
+    } catch {}
+    if (dragRef.current === drag) dragRef.current = null;
+  };
+
+  const finish = (event, cancelled = false) => {
+    const drag = dragRef.current;
+    if (!drag || (drag.pointerId !== undefined && event.pointerId !== drag.pointerId)) return;
+    if (drag.moved && !cancelled && Number.isFinite(event.clientX)) {
+      drag.lastX = event.clientX;
+      drag.lastY = event.clientY;
+    }
+    const dx = drag.lastX - drag.startX;
+    const dy = drag.lastY - drag.startY;
+    if (drag.moved) {
+      const position = clamp(drag.left + dx, drag.top + dy);
+      const width = drag.panel.offsetWidth || (mode === 'watch' ? 394 : 252);
+      const swipeAway = !cancelled
+        && Math.abs(dx) > 85
+        && Math.abs(dx) > Math.abs(dy) * 1.2
+        && ((dx < 0 && position.left <= 24) || (dx > 0 && position.left + width >= innerWidth - 24));
+      // Keep the rendered coordinates in sync before transient drag styles are removed.
+      drag.panel.style.setProperty('--pw-dock-left', `${position.left}px`);
+      drag.panel.style.setProperty('--pw-dock-top', `${position.top}px`);
+      setDock(prev => ({ ...prev, ...position, hidden: swipeAway, side: swipeAway ? (dx < 0 ? 'left' : 'right') : position.left + width / 2 < innerWidth / 2 ? 'left' : 'right' }));
+    } else if (drag.hiddenAtStart) setDock(prev => ({ ...prev, hidden: false }));
+    cleanup(drag);
+  };
+
+  const move = event => {
+    const drag = dragRef.current;
+    if (!drag || (drag.pointerId !== undefined && event.pointerId !== drag.pointerId)) return;
+    drag.lastX = event.clientX;
+    drag.lastY = event.clientY;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    if (Math.abs(dx) + Math.abs(dy) > 5) drag.moved = true;
+    if (!drag.moved) return;
+    const position = clamp(drag.left + dx, drag.top + dy);
+    drag.panel.style.setProperty('--pw-drag-x', `${position.left - drag.left}px`);
+    drag.panel.style.setProperty('--pw-drag-y', `${position.top - drag.top}px`);
+  };
+  const cancel = event => finish(event, true);
+
+  const begin = event => {
+    if (dragRef.current || (event.button !== undefined && event.button !== 0)) return;
+    event.preventDefault();
+    const panel = panelRef.current;
+    const rect = panel.getBoundingClientRect();
+    const width = panel.offsetWidth || 252;
+    const left = dock.hidden ? (dock.side === 'left' ? 8 : Math.max(8, innerWidth - width - 8)) : rect.left;
+    const top = dock.hidden ? clamp(left, rect.top).top : rect.top;
+    const drag = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, lastX: event.clientX, lastY: event.clientY, left, top, moved: false, hiddenAtStart: dock.hidden, panel, handle: event.currentTarget };
+    drag.move = move;
+    drag.end = event => finish(event);
+    drag.cancel = cancel;
+    drag.interrupt = () => dragRef.current && finish({ pointerId: drag.pointerId, clientX: drag.lastX, clientY: drag.lastY }, true);
+    drag.visibility = () => { if (document.visibilityState === 'hidden') drag.interrupt(); };
+    dragRef.current = drag;
+    panel.classList.add('is-dragging');
+    panel.style.setProperty('--pw-dock-left', `${left}px`);
+    panel.style.setProperty('--pw-dock-top', `${top}px`);
+    panel.style.setProperty('--pw-drag-left', `${left}px`);
+    panel.style.setProperty('--pw-drag-top', `${top}px`);
+    panel.style.setProperty('--pw-drag-x', '0px');
+    panel.style.setProperty('--pw-drag-y', '0px');
+    if (dock.hidden) setDock(prev => ({ ...prev, left, top, hidden: false }));
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    window.addEventListener('pointermove', drag.move);
+    window.addEventListener('pointerup', drag.end);
+    window.addEventListener('pointercancel', drag.cancel);
+    window.addEventListener('lostpointercapture', drag.interrupt);
+    window.addEventListener('blur', drag.interrupt);
+    document.addEventListener('visibilitychange', drag.visibility);
+  };
+
+  useEffect(() => {
+    const reclamp = () => {
+      syncLayoutVariables();
+      setDock(prev => {
+      if (prev.hidden || prev.left === null || prev.top === null) return prev;
+      const next = clamp(prev.left, prev.top);
+      return next.left === prev.left && next.top === prev.top ? prev : { ...prev, ...next };
+      });
+    };
+    window.addEventListener('resize', reclamp);
+    window.addEventListener('orientationchange', reclamp);
+    window.visualViewport?.addEventListener('resize', reclamp);
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(reclamp) : null;
+    if (observer && panelRef.current) observer.observe(panelRef.current);
+    const topbar = panelRef.current?.closest('.app-shell')?.querySelector('.topbar');
+    if (observer && topbar) observer.observe(topbar);
+    return () => {
+      window.removeEventListener('resize', reclamp);
+      window.removeEventListener('orientationchange', reclamp);
+      window.visualViewport?.removeEventListener('resize', reclamp);
+      observer?.disconnect();
+      cleanup(dragRef.current);
+    };
+  }, []);
+
+  return <section ref={panelRef} id="youtube-player-panel" className={`youtube-player-panel ${mode} ${dock.left !== null && dock.top !== null ? 'has-custom-position' : ''} ${dock.hidden ? `dock-hidden dock-hidden-${dock.side}` : ''}`} aria-label="YouTube player" style={dock.left !== null && dock.top !== null ? { left: `${dock.left}px`, top: `${dock.top}px`, right: 'auto', bottom: 'auto', '--pw-dock-left': `${dock.left}px`, '--pw-dock-top': `${dock.top}px` } : undefined}>
+    <div className="youtube-player-heading"><button type="button" className={`youtube-dock-handle ${dock.hidden ? 'is-edge-handle' : ''}`} aria-label={dock.hidden ? 'Bring YouTube player back' : 'Drag YouTube player'} title={dock.hidden ? 'Drag to bring player back' : 'Drag to move player'} aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight H" aria-controls="youtube-player-panel" aria-expanded={!dock.hidden} aria-describedby="youtube-dock-help" onPointerDown={begin} onKeyDown={handleKeyDown} onClick={() => { if (dock.hidden) setDock(prev => ({ ...prev, hidden: false })); }}><span /></button><div className="youtube-view-switch"><button className={mode === 'compact' ? 'active' : ''} onClick={() => setMode('compact')}>Compact</button><button className={mode === 'watch' ? 'active' : ''} onClick={() => setMode('watch')}>Watch video</button></div></div>
+    <span id="youtube-dock-help" className="pw-visually-hidden">With this handle focused, use arrow keys to move the player 40 pixels. Press Shift and Left or Right to dock it to that edge. Press H to hide it. Focus the edge handle and press Enter or Space to restore it.</span>
+    <div className="youtube-embed" aria-label="Official YouTube video player"><div ref={playerRef} id="purplewave-youtube-player" /></div>
+    {playerError && <div className="youtube-player-message error" role="status"><span>{playerError}</span>{current?.id && <a href={`https://www.youtube.com/watch?v=${encodeURIComponent(current.id)}`} target="_blank" rel="noreferrer">Open in YouTube</a>}</div>}
+    {!playerError && needsUserPlay && playing && <div className="youtube-player-message" role="status"><span>Tap to start playback on this device.</span><button onClick={startRemotePlayback}>Tap to play</button></div>}
+  </section>;
+}

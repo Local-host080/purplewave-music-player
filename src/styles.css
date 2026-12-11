@@ -1227,3 +1227,127 @@
   white-space: nowrap !important;
   border: 0 !important;
 }
+
+/* Reserve responsive space for the dock above Home content. */
+.app-shell[data-view="Home"]:not([data-player-expanded="true"]) .content-scroll {
+  padding-top: calc(var(--pw-home-dock-zone, 202px) + 16px) !important;
+}
+.app-shell[data-view="Home"]:not([data-player-expanded="true"]) .youtube-player-panel:not([style*="--pw-dock-left"]) {
+  position: fixed !important;
+  z-index: 30 !important;
+  top: var(--pw-home-dock-top, 113px) !important;
+  right: max(16px, env(safe-area-inset-right)) !important;
+  bottom: auto !important;
+  left: auto !important;
+  transform: none !important;
+}
+.app-shell[data-view="Home"]:not([data-player-expanded="true"]) .youtube-player-panel {
+  width: min(224px, calc(100vw - 40px)) !important;
+  max-height: calc(var(--pw-home-dock-zone, 202px) - 16px) !important;
+}
+.app-shell[data-view="Home"]:not([data-player-expanded="true"]) .youtube-player-panel.watch {
+  width: min(360px, calc(100vw - 32px)) !important;
+  max-width: calc(100vw - 32px) !important;
+}
+.app-shell[data-view="Home"]:not([data-player-expanded="true"]) .youtube-player-panel .youtube-embed {
+  width: 100% !important;
+  height: auto !important;
+  aspect-ratio: 16 / 9 !important;
+  max-height: calc(var(--pw-home-dock-zone, 202px) - 60px) !important;
+}
+@media (max-width: 760px) {
+  .app-shell[data-view="Home"]:not([data-player-expanded="true"]) .youtube-player-panel.watch {
+    width: min(320px, calc(100vw - 40px)) !important;
+    max-width: calc(100vw - 40px) !important;
+  }
+}
+
+/* Keep the dock below Now Playing controls and above the playback bar. */
+.app-shell[data-player-expanded="true"] .youtube-player-panel {
+  position: fixed !important;
+  z-index: 42 !important;
+  top: auto !important;
+  right: max(10px, env(safe-area-inset-right)) !important;
+  bottom: calc(96px + env(safe-area-inset-bottom)) !important;
+  left: auto !important;
+  transform: none !important;
+  width: min(164px, 43vw) !important;
+  max-width: 164px !important;
+  max-height: calc(var(--pw-expanded-dock-reserve, 310px) - 112px - env(safe-area-inset-bottom)) !important;
+  padding: 5px !important;
+  border-radius: 11px !important;
+}
+.app-shell[data-player-expanded="true"] .youtube-player-panel.watch {
+  width: min(220px, 58vw) !important;
+  max-width: 220px !important;
+}
+.app-shell[data-player-expanded="true"] .youtube-player-panel .youtube-player-heading {
+  min-height: 18px !important;
+  margin: 0 0 4px !important;
+  gap: 4px !important;
+}
+.app-shell[data-player-expanded="true"] .youtube-player-panel .youtube-view-switch button {
+  padding: 3px 4px !important;
+  font-size: 7px !important;
+}
+.app-shell[data-player-expanded="true"] .youtube-player-panel .youtube-embed {
+  width: 100% !important;
+  height: auto !important;
+  aspect-ratio: 16 / 9 !important;
+  max-height: calc(var(--pw-expanded-dock-reserve, 310px) - 166px - env(safe-area-inset-bottom)) !important;
+}
+.app-shell[data-player-expanded="true"] .mobile-player-overlay {
+  padding-bottom: calc(var(--pw-expanded-dock-reserve, 310px) + env(safe-area-inset-bottom)) !important;
+}
+
+/* Persisted coordinates and transform-based drag motion override layout anchors. */
+.youtube-player-panel.is-dragging,
+.youtube-player-panel.is-dragging.dock-hidden,
+.youtube-player-panel.is-dragging.dock-hidden-left,
+.youtube-player-panel.is-dragging.dock-hidden-right {
+  transition: none !important;
+  will-change: transform;
+  user-select: none;
+  left: var(--pw-drag-left) !important;
+  top: var(--pw-drag-top) !important;
+  right: auto !important;
+  bottom: auto !important;
+  transform: translate3d(var(--pw-drag-x, 0px), var(--pw-drag-y, 0px), 0) !important;
+}
+.youtube-player-panel[style*="--pw-dock-left"] {
+  left: var(--pw-dock-left) !important;
+  top: var(--pw-dock-top) !important;
+  right: auto !important;
+  bottom: auto !important;
+}
+.app-shell[data-view="Home"] .youtube-player-panel.dock-hidden-left,
+.app-shell[data-player-expanded="true"] .youtube-player-panel.dock-hidden-left {
+  transform: translateX(calc(-100% + 19px)) !important;
+}
+.app-shell[data-view="Home"] .youtube-player-panel.dock-hidden-right,
+.app-shell[data-player-expanded="true"] .youtube-player-panel.dock-hidden-right {
+  transform: translateX(calc(100% - 19px)) !important;
+}
+
+/* A compact header keeps the drag grip clear of YouTube's interactive controls. */
+.youtube-player-panel .youtube-player-heading {
+  justify-content: flex-end;
+  margin: 0 0 7px;
+}
+.youtube-player-panel .youtube-view-switch {
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid rgba(207,177,255,.14);
+  background: rgba(12,9,18,.72);
+}
+.youtube-player-panel .youtube-view-switch button {
+  min-height: 26px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 8px;
+}
+.youtube-player-panel .youtube-view-switch button.active {
+  background: #a77be8;
+  color: #1b1326;
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.12);
+}

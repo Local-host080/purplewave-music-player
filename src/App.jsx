@@ -1,10 +1,9 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
 import { isAllowedRoomUser } from './roomAuthorization.js';
-import { getYoutubeDockKeyboardState, isTypingTarget } from './youtubeDockKeyboard.js';
-import { clampYoutubeDockPosition, resolveYoutubeDockDragEnd } from './youtubeDockDrag.js';
 import { resolveYoutubePlaybackEvent } from './youtubePlaybackEvents.js';
 import { claimRoomEndedEvent } from './togetherMode.js';
+import YoutubeDock from './YoutubeDock.jsx';
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
   SkipBack, SkipForward, Shuffle, Repeat, Volume2, VolumeX, ListMusic,
@@ -78,8 +77,6 @@ const [loginError, setLoginError] = useState('');
   const [playerReady, setPlayerReady] = useState(false);
   const [videoDisplayMode, setVideoDisplayMode] = useState('compact');
   const [youtubeDock, setYoutubeDock] = useState(() => readStore('pw-youtube-dock-v1', { left: null, top: null, hidden: false, side: 'right' }));
-  const youtubeDockRef = useRef(null);
-  const youtubeDragRef = useRef(null);
   const [playerError, setPlayerError] = useState('');
   const [needsUserPlay, setNeedsUserPlay] = useState(false);
   const [remoteSeekRequest, setRemoteSeekRequest] = useState(null);
@@ -99,204 +96,6 @@ const [loginError, setLoginError] = useState('');
   const apiKey = import.meta.env.VITE_YOUTUBE_API_KEY;
   const searchRequestRef = useRef(0);
 
-
-const clampDockPosition = (left, top) => {
-  const panel = youtubeDockRef.current;
-  return clampYoutubeDockPosition(
-    left, top, panel?.offsetWidth || 252, panel?.offsetHeight || 170,
-    window.innerWidth, window.innerHeight
-  );
-};
-
-// Compact and Watch Video have different rendered dimensions. Re-clamp the
-// saved free position after the mode's CSS has been applied so the wider/taller
-// panel remains fully reachable without changing its position unnecessarily.
-useLayoutEffect(() => {
-  if (youtubeDock.hidden || youtubeDock.left === null || youtubeDock.top === null) return;
-  const position = clampDockPosition(youtubeDock.left, youtubeDock.top);
-  if (position.left !== youtubeDock.left || position.top !== youtubeDock.top) {
-    setYoutubeDock(prev => ({ ...prev, ...position }));
-  }
-}, [videoDisplayMode]);
-
-// Keep a saved dock position within the viewport when the browser rotates or resizes.
-useEffect(() => {
-  const clampOnResize = () => {
-    if (youtubeDock.hidden || youtubeDock.left === null || youtubeDock.top === null) return;
-    const position = clampDockPosition(youtubeDock.left, youtubeDock.top);
-    if (position.left !== youtubeDock.left || position.top !== youtubeDock.top) {
-      setYoutubeDock(prev => ({ ...prev, ...position }));
-    }
-  };
-  window.addEventListener('resize', clampOnResize);
-  return () => window.removeEventListener('resize', clampOnResize);
-}, [youtubeDock.hidden, youtubeDock.left, youtubeDock.top, videoDisplayMode]);
-
-// Persist only committed positions, never every pointer-move frame.
-useEffect(() => {
-  try { localStorage.setItem('pw-youtube-dock-v1', JSON.stringify(youtubeDock)); } catch {}
-}, [youtubeDock]);
-
-function handleYoutubeDockKeyDown(event) {
-  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'h', 'H'].includes(event.key)) return;
-  if (isTypingTarget(event.target) || event.altKey || event.ctrlKey || event.metaKey) return;
-  event.preventDefault();
-  const panel = youtubeDockRef.current;
-  const rect = panel?.getBoundingClientRect();
-  const next = getYoutubeDockKeyboardState(
-    youtubeDock,
-    event.key,
-    { width: window.innerWidth, height: window.innerHeight },
-    { width: panel?.offsetWidth || rect?.width || 252, height: panel?.offsetHeight || rect?.height || 170 },
-    event.shiftKey
-  );
-  if (next) setYoutubeDock(next);
-}
-
-function beginYoutubeDockDrag(event) {
-  if (youtubeDragRef.current) return;
-  if (event.button !== undefined && event.button !== 0) return;
-  event.preventDefault();
-  const panel = youtubeDockRef.current;
-  if (!panel) return;
-
-  const rect = panel.getBoundingClientRect();
-  const width = panel.offsetWidth || 252;
-  // A hidden panel is visually translated off-screen. Start from its
-  // corresponding on-screen dock position so pulling the edge handle inward
-  // does not make the panel jump.
-  const startLeft = youtubeDock.hidden
-    ? (youtubeDock.side === 'left' ? 8 : Math.max(8, window.innerWidth - width - 8))
-    : rect.left;
-  const startTop = youtubeDock.hidden ? clampDockPosition(startLeft, rect.top).top : rect.top;
-
-  const interruptHandler = () => {
-    const drag = youtubeDragRef.current;
-    if (!drag) return;
-    drag.cancelHandler({
-      pointerId: drag.pointerId,
-      clientX: drag.startX,
-      clientY: drag.startY,
-    });
-  };
-  const visibilityHandler = () => {
-    if (document.visibilityState === 'hidden') interruptHandler();
-  };
-
-  const drag = {
-    pointerId: event.pointerId,
-    startX: event.clientX,
-    startY: event.clientY,
-    left: startLeft,
-    top: startTop,
-    moved: false,
-    hiddenAtStart: youtubeDock.hidden,
-    panel,
-    moveHandler: moveYoutubeDock,
-    endHandler: endYoutubeDockDrag,
-    cancelHandler: cancelYoutubeDockDrag,
-    interruptHandler,
-    visibilityHandler,
-  };
-  youtubeDragRef.current = drag;
-
-  panel.classList.add('is-dragging');
-  panel.style.setProperty('--pw-drag-left', `${startLeft}px`);
-  panel.style.setProperty('--pw-drag-top', `${startTop}px`);
-  event.currentTarget.setPointerCapture?.(event.pointerId);
-  // Track the gesture on window so it continues even if the pointer leaves the small handle.
-  window.addEventListener('pointermove', drag.moveHandler);
-  window.addEventListener('pointerup', drag.endHandler);
-  window.addEventListener('pointercancel', drag.cancelHandler);
-  window.addEventListener('lostpointercapture', drag.interruptHandler);
-  window.addEventListener('blur', drag.interruptHandler);
-  document.addEventListener('visibilitychange', drag.visibilityHandler);
-}
-
-function moveYoutubeDock(event) {
-  const drag = youtubeDragRef.current;
-  if (!drag || (drag.pointerId !== undefined && event.pointerId !== drag.pointerId)) return;
-  const dx = event.clientX - drag.startX;
-  const dy = event.clientY - drag.startY;
-  if (Math.abs(dx) + Math.abs(dy) > 5) drag.moved = true;
-  if (!drag.moved) return;
-
-  const panel = youtubeDockRef.current;
-  if (!panel) return;
-  const position = clampDockPosition(drag.left + dx, drag.top + dy);
-  // Direct style updates keep pointer movement smooth and avoid rerendering
-  // the YouTube iframe on every frame.
-  panel.style.setProperty('--pw-drag-left', `${position.left}px`);
-  panel.style.setProperty('--pw-drag-top', `${position.top}px`);
-}
-
-function cancelYoutubeDockDrag(event) {
-  endYoutubeDockDrag(event, true);
-}
-
-function cleanupYoutubeDockDrag(drag) {
-  if (!drag) return;
-
-  window.removeEventListener('pointermove', drag.moveHandler);
-  window.removeEventListener('pointerup', drag.endHandler);
-  window.removeEventListener('pointercancel', drag.cancelHandler);
-  window.removeEventListener('lostpointercapture', drag.interruptHandler);
-  window.removeEventListener('blur', drag.interruptHandler);
-  document.removeEventListener('visibilitychange', drag.visibilityHandler);
-
-  drag.panel?.classList.remove('is-dragging');
-  drag.panel?.style.removeProperty('--pw-drag-left');
-  drag.panel?.style.removeProperty('--pw-drag-top');
-  if (youtubeDragRef.current === drag) youtubeDragRef.current = null;
-}
-
-function endYoutubeDockDrag(event, cancelled = false) {
-  const drag = youtubeDragRef.current;
-  if (!drag) return;
-
-  const panel = drag.panel;
-  const finalRect = panel?.getBoundingClientRect();
-  const result = resolveYoutubeDockDragEnd(
-    drag,
-    { ...event, canceled: cancelled },
-    finalRect,
-    { width: window.innerWidth, height: window.innerHeight },
-    { width: panel?.offsetWidth || 252, height: panel?.offsetHeight || 170 }
-  );
-
-  if (result.action === 'ignore') return;
-  if (result.action === 'hide') {
-    setYoutubeDock(prev => ({ ...prev, hidden: true, side: result.side }));
-  } else if (result.action === 'commit') {
-    // Transfer the live drag coordinates to the committed CSS variables before
-    // dropping the drag class, avoiding a one-frame snap to the previous position.
-    panel?.style.setProperty('--pw-dock-left', `${result.left}px`);
-    panel?.style.setProperty('--pw-dock-top', `${result.top}px`);
-    panel?.style.setProperty('left', `${result.left}px`);
-    panel?.style.setProperty('top', `${result.top}px`);
-    setYoutubeDock(prev => ({ ...prev, left: result.left, top: result.top, hidden: false, side: result.side }));
-  } else if (result.action === 'restore') {
-    setYoutubeDock(prev => ({ ...prev, hidden: false }));
-  }
-
-  cleanupYoutubeDockDrag(drag);
-}
-
-useEffect(() => () => {
-  cleanupYoutubeDockDrag(youtubeDragRef.current);
-}, []);
-
-useEffect(() => {
-  const handleResize = () => {
-    setYoutubeDock(prev => {
-      if (prev.hidden || prev.left === null || prev.top === null) return prev;
-      const position = clampDockPosition(prev.left, prev.top);
-      return position.left === prev.left && position.top === prev.top ? prev : { ...prev, ...position };
-    });
-  };
-  window.addEventListener('resize', handleResize);
-  return () => window.removeEventListener('resize', handleResize);
-}, []);
 
 useEffect(() => {
   let active = true;
@@ -1076,7 +875,7 @@ if (!session) {
   );
 }
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-view={activeView} data-player-expanded={playerExpanded ? 'true' : 'false'}>
       <aside className={`sidebar ${mobileNav ? 'open' : ''}`}>
         <div className="brand"><div className="brand-mark"><Disc3 size={23}/></div><span>Purple<span>Wave</span></span><button className="mobile-close icon-button" aria-label="Close navigation" title="Close navigation" onClick={() => setMobileNav(false)}><X/></button></div>
         <div className="side-label">MENU</div>
@@ -1136,46 +935,7 @@ if (!session) {
 
       {queueOpen && <div className="queue-panel"><div className="queue-header"><strong>Up next</strong><button className="icon-button" onClick={() => setQueueOpen(false)}><X/></button></div><div className="now-playing-label">NOW PLAYING</div>{current && <div className="queue-current"><img src={thumb(current.id)} alt=""/><div><strong>{current.title}</strong><span>{current.artist}</span></div></div>}<div className="now-playing-label">NEXT IN QUEUE</div>{queue.map(t=><button className="queue-item" key={t.id} onClick={() => playTrack(t)}><img src={thumb(t.id)} alt=""/><span>{t.title}<small>{t.artist}</small></span><Play size={15}/></button>)}</div>}
 
-      <section
-        ref={youtubeDockRef}
-        id="youtube-player-panel"
-        className={`youtube-player-panel ${videoDisplayMode} ${youtubeDock.left !== null && youtubeDock.top !== null ? 'has-custom-position' : ''} ${youtubeDock.hidden ? `dock-hidden dock-hidden-${youtubeDock.side}` : ''}`}
-        aria-label="YouTube player"
-        style={youtubeDock.left !== null && youtubeDock.top !== null ? { left: `${youtubeDock.left}px`, top: `${youtubeDock.top}px`, right: 'auto', bottom: 'auto', '--pw-dock-left': `${youtubeDock.left}px`, '--pw-dock-top': `${youtubeDock.top}px` } : undefined}
-      >
-        <button
-          type="button"
-          className={`youtube-dock-handle ${youtubeDock.hidden ? 'is-edge-handle' : ''}`}
-          aria-label={youtubeDock.hidden ? 'Restore YouTube player' : 'Move or hide YouTube player'}
-          title={youtubeDock.hidden ? 'Drag to bring player back' : 'Drag to move player'}
-          aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight H"
-          aria-controls="youtube-player-panel"
-          aria-expanded={!youtubeDock.hidden}
-          aria-describedby="youtube-dock-help"
-          onPointerDown={beginYoutubeDockDrag}
-          onKeyDown={handleYoutubeDockKeyDown}
-          onClick={() => { if (youtubeDock.hidden) setYoutubeDock(prev => ({ ...prev, hidden: false })); }}
-        >
-          <span />
-        </button>
-        <span id="youtube-dock-help" className="pw-visually-hidden">With this handle focused, use arrow keys to move the player 40 pixels. Press Shift and Left or Right to dock it to that edge. Press H to hide it. Focus the edge handle and press Enter or Space to restore it.</span>
-        <div className="youtube-player-heading">
-          <span>{videoDisplayMode === 'compact' ? 'COMPACT PLAYER' : 'WATCH VIDEO'}</span>
-          <div className="youtube-view-switch">
-            <button className={videoDisplayMode === 'compact' ? 'active' : ''} onClick={() => setVideoDisplayMode('compact')}>Compact</button>
-            <button className={videoDisplayMode === 'watch' ? 'active' : ''} onClick={() => setVideoDisplayMode('watch')}>Watch video</button>
-          </div>
-        </div>
-        <div className="youtube-embed" aria-label="Official YouTube video player"><div ref={playerRef} id="purplewave-youtube-player" /></div>
-        {playerError && <div className="youtube-player-message error" role="status">
-          <span>{playerError}</span>
-          {current?.id && <a href={`https://www.youtube.com/watch?v=${encodeURIComponent(current.id)}`} target="_blank" rel="noreferrer">Open in YouTube</a>}
-        </div>}
-        {!playerError && needsUserPlay && playing && <div className="youtube-player-message" role="status">
-          <span>Tap to start playback on this device.</span>
-          <button onClick={startRemotePlayback}>Tap to play</button>
-        </div>}
-      </section>
+      <YoutubeDock dock={youtubeDock} setDock={setYoutubeDock} mode={videoDisplayMode} setMode={setVideoDisplayMode} activeView={activeView} playerExpanded={playerExpanded} playerRef={playerRef} playerError={playerError} current={current} needsUserPlay={needsUserPlay} playing={playing} startRemotePlayback={startRemotePlayback} />
 
       <div className={`player-bar ${playerExpanded ? 'expanded' : ''}`}>
         <div className="player-track" onClick={() => setPlayerExpanded(v => !v)}><img src={current ? thumb(current.id) : ''} alt=""/><div><strong>{current?.title || 'Choose a track'}</strong><span>{current?.artist || 'Your music is waiting'}</span></div><button className={`icon-button like-button ${liked.some(t => t.id === current?.id) ? 'liked' : ''}`} onClick={e => { e.stopPropagation(); current && toggleLike(current); }}><Heart size={18} fill={liked.some(t => t.id === current?.id) ? 'currentColor' : 'none'}/></button></div>
