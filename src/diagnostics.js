@@ -1,7 +1,20 @@
-const MAX_EVENTS = 1500;
-const STORAGE_KEY = 'pw-preview-diagnostics-v1';
-const SENSITIVE_KEY = /(?:password|token|secret|authorization|cookie|email|phone|user.?id|access.?key|api.?key|session)/i;
-const SAFE_ERROR_FIELDS = new Set(['name', 'message', 'code']);
+const MAX_EVENTS = 1000;
+const MAX_EVENT_BYTES = 256 * 1024;
+const MAX_STRING_LENGTH = 300;
+const MAX_OBJECT_NODES = 120;
+const MAX_DEPTH = 4;
+const SENSITIVE_KEY = /(?:password|token|secret|authorization|cookie|email|phone|user.?id|access.?key|api.?key|credential|headers?|form|query|body|payload|private|session)/i;
+
+function createNonIdentifyingId(prefix) {
+  try {
+    const uuid = globalThis.crypto?.randomUUID?.();
+    if (uuid) return `${prefix}-${uuid}`;
+    const bytes = new Uint8Array(16);
+    globalThis.crypto?.getRandomValues?.(bytes);
+    if (bytes.some(Boolean)) return `${prefix}-${[...bytes].map(value => value.toString(16).padStart(2, '0')).join('')}`;
+  } catch {}
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 14)}`;
+}
 
 export function detectBrowser(ua = '', globals = {}) {
   const value = String(ua);
@@ -14,7 +27,8 @@ export function detectBrowser(ua = '', globals = {}) {
   else if (/FxiOS\//.test(value)) browser = 'Firefox iOS';
   else if (/Chrome\//.test(value)) browser = 'Chrome';
   else if (/Safari\//.test(value)) browser = 'Safari';
-  const platform = /iPhone|iPad|iPod/.test(value) ? 'iOS'
+  const isIPadOS = /Macintosh|Mac OS/.test(value) && Number(globals.maxTouchPoints) > 1;
+  const platform = /iPhone|iPad|iPod/.test(value) || isIPadOS ? 'iOS'
     : /Android/.test(value) ? 'Android'
     : /Windows/.test(value) ? 'Windows'
     : /Macintosh|Mac OS/.test(value) ? 'macOS'
@@ -22,68 +36,116 @@ export function detectBrowser(ua = '', globals = {}) {
   return { browser, platform };
 }
 
-function sanitizeString(value) {
-  return String(value).slice(0, 500)
-    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
-    .replace(/Bearer\s+[A-Za-z0-9._~+\/-]+=*/gi, 'Bearer [redacted]')
-    .replace(/([?&](?:token|key|secret|code|auth|password)=)[^&#\s]*/gi, '$1[redacted]');
+export function shouldEnableDiagnostics({ isProduction, hostname, search = '', localOptIn = false, productionHostname = 'purplewave-music-player.vercel.app' }) {
+  if (new URLSearchParams(search).get('pwDiagnostics') === '0') return false;
+  const host = String(hostname).toLowerCase();
+  const isPreview = isProduction && /\.vercel\.app$/i.test(host) && host.includes('-git-') && host !== productionHostname.toLowerCase();
+  return isPreview || (!isProduction && localOptIn);
 }
 
-export function sanitizeDiagnosticData(value, depth = 0) {
-  if (depth > 5) return '[depth-limited]';
-  if (value === null || typeof value === 'boolean' || typeof value === 'number') return value;
+function redactUrl(value) {
+  try {
+    const url = new URL(value);
+    const path = url.pathname.replace(/\/(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[A-Za-z0-9_-]{32,})(?=\/|$)/gi, '/[redacted]');
+    return `${url.origin}${path}${url.search ? '?[redacted]' : ''}${url.hash ? '#[redacted]' : ''}`;
+  } catch {
+    return value.split(/[?#]/, 1)[0] + '?[redacted]';
+  }
+}
+
+function sanitizeString(value) {
+  return String(value).slice(0, 4096)
+    .replace(/\b(?:https?|wss?):\/\/[^\s"'<>]+/gi, redactUrl)
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
+    .replace(/(^|[^\w])((?:\+\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4})(?=$|[^\w])/g, '$1[redacted-phone]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+\/-]+=*/gi, 'Bearer [redacted]')
+    .replace(/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g, '[redacted-jwt]')
+    .replace(/\b(?:AIza[0-9A-Za-z_-]{20,}|(?:sb_secret_|sk_live_|sk_test_|sk-proj-|gh[pousr]_|github_pat_|vercel_)[A-Za-z0-9_-]{12,})\b/gi, '[redacted-key]')
+    .replace(/([?&#](?:access_token|refresh_token|token|key|secret|code|auth|password|email)=)[^&#\s]*/gi, '$1[redacted]')
+    .slice(0, MAX_STRING_LENGTH);
+}
+
+function sanitizeValue(value, state, depth) {
+  state.nodes += 1;
+  if (state.nodes > MAX_OBJECT_NODES) return '[item-limit]';
+  if (depth > MAX_DEPTH) return '[depth-limited]';
+  if (value === null || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
   if (typeof value === 'string') return sanitizeString(value);
-  if (Array.isArray(value)) return value.slice(0, 30).map(item => sanitizeDiagnosticData(item, depth + 1));
+  if (Array.isArray(value)) return value.slice(0, 20).map(item => sanitizeValue(item, state, depth + 1));
   if (typeof value !== 'object') return undefined;
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return undefined;
   const output = {};
-  for (const [key, item] of Object.entries(value).slice(0, 50)) {
+  for (const [key, item] of Object.entries(value).slice(0, 30)) {
     if (SENSITIVE_KEY.test(key)) continue;
     if (key === 'target' || key === 'currentTarget' || key === 'srcElement') continue;
-    output[key] = sanitizeDiagnosticData(item, depth + 1);
+    const clean = sanitizeValue(item, state, depth + 1);
+    if (clean !== undefined) output[String(key).slice(0, 80)] = clean;
   }
   return output;
 }
 
+export function sanitizeDiagnosticData(value) {
+  return sanitizeValue(value, { nodes: 0 }, 0);
+}
+
 export function createDiagnostics(options = {}) {
   const now = options.now || (() => Date.now());
-  const maxEvents = Math.max(50, Math.min(5000, Number(options.maxEvents) || MAX_EVENTS));
+  const monotonicNow = options.monotonicNow || (options.now ? now : () => globalThis.performance?.now?.() ?? now());
+  const maxEvents = Math.max(20, Math.min(MAX_EVENTS, Number(options.maxEvents) || MAX_EVENTS));
+  const maxEventBytes = Math.max(16 * 1024, Math.min(MAX_EVENT_BYTES, Number(options.maxEventBytes) || MAX_EVENT_BYTES));
   const events = [];
-  const sessionId = options.sessionId || `pwqa-${now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const eventSizes = [];
+  const sessionId = sanitizeString(options.sessionId || createNonIdentifyingId('pwqa')).slice(0, 120);
+  const clientId = sanitizeString(options.clientId || createNonIdentifyingId('pwclient')).slice(0, 120);
   let sequence = 0;
+  let eventBytes = 0;
   let destroyed = false;
 
   function record(category, name, details = {}) {
     if (destroyed) return null;
+    const timestamp = now();
     const event = {
       seq: ++sequence,
-      at: new Date(now()).toISOString(),
-      elapsedMs: Math.max(0, now() - startedAt),
-      category: String(category).slice(0, 40),
-      name: String(name).slice(0, 80),
+      at: new Date(timestamp).toISOString(),
+      elapsedMs: Math.max(0, monotonicNow() - startedAt),
+      category: sanitizeString(category).slice(0, 40),
+      name: sanitizeString(name).slice(0, 80),
       details: sanitizeDiagnosticData(details) || {},
     };
     events.push(event);
-    if (events.length > maxEvents) events.splice(0, events.length - maxEvents);
-    try { options.onEvent?.(event); } catch {}
-    return event;
+    const eventSize = JSON.stringify(event).length * 2;
+    eventSizes.push(eventSize);
+    eventBytes += eventSize;
+    while (events.length > maxEvents || eventBytes > maxEventBytes) {
+      events.shift();
+      eventBytes -= eventSizes.shift();
+    }
+    const copy = () => JSON.parse(JSON.stringify(event));
+    try { options.onEvent?.(copy()); } catch {}
+    return copy();
   }
 
-  const startedAt = now();
+  const startedAt = monotonicNow();
   record('session', 'started', options.environment || {});
   return {
     sessionId,
+    clientId,
     record,
-    getEvents: () => events.map(event => ({ ...event, details: { ...event.details } })),
+    getEvents: () => JSON.parse(JSON.stringify(events)),
     exportReport(extra = {}) {
       return {
-        schemaVersion: 1,
+        schemaVersion: 2,
         product: 'PurpleWave',
         sessionId,
+        clientId,
         generatedAt: new Date(now()).toISOString(),
         environment: sanitizeDiagnosticData(options.environment || {}),
-        summary: { eventCount: events.length, droppedOldestEvents: Math.max(0, sequence - events.length) },
+        summary: { eventCount: events.length, droppedOldestEvents: Math.max(0, sequence - events.length), approximateEventBytes: eventBytes },
         extra: sanitizeDiagnosticData(extra) || {},
-        events: events.map(event => ({ ...event, details: { ...event.details } })),
+        timeline: events.map(event => `[${event.seq}] +${event.elapsedMs}ms ${event.at} ${event.category}/${event.name}${Object.keys(event.details).length ? ` ${JSON.stringify(event.details)}` : ''}`).join('\n'),
+        events: JSON.parse(JSON.stringify(events)),
       };
     },
     destroy() { destroyed = true; },
@@ -115,33 +177,39 @@ export function installBrowserDiagnostics(diagnostics, target = globalThis) {
 
 export function createPointerDiagnostics(diagnostics, options = {}) {
   const minIntervalMs = Math.max(50, Number(options.minIntervalMs) || 120);
+  const now = options.now || (() => globalThis.performance?.now?.() ?? Date.now());
   let lastMoveAt = 0;
   let activePointerId = null;
+  let active = false;
   return {
     start(event, context = {}) {
+      if (active) return false;
       activePointerId = event.pointerId ?? null;
+      active = true;
       diagnostics.record('pointer', 'down', {
-        pointerId: activePointerId, pointerType: event.pointerType,
-        x: Math.round(event.clientX || 0), y: Math.round(event.clientY || 0), ...context,
+        ...context, pointerId: activePointerId, pointerType: event.pointerType,
+        x: Math.round(event.clientX || 0), y: Math.round(event.clientY || 0),
       });
+      return true;
     },
     move(event, context = {}) {
-      if (activePointerId !== null && event.pointerId !== activePointerId) return;
-      const now = Date.now();
-      if (now - lastMoveAt < minIntervalMs) return;
-      lastMoveAt = now;
+      if (!active || (activePointerId !== null && event.pointerId !== activePointerId)) return;
+      const currentTime = now();
+      if (lastMoveAt && currentTime - lastMoveAt < minIntervalMs) return;
+      lastMoveAt = currentTime;
       diagnostics.record('pointer', 'move', {
-        pointerId: event.pointerId ?? null, x: Math.round(event.clientX || 0),
-        y: Math.round(event.clientY || 0), ...context,
+        ...context, pointerId: event.pointerId ?? null, x: Math.round(event.clientX || 0),
+        y: Math.round(event.clientY || 0),
       });
     },
     end(event, outcome = 'up', context = {}) {
-      if (activePointerId !== null && event.pointerId != null && event.pointerId !== activePointerId) return;
+      if (!active || (activePointerId !== null && event.pointerId != null && event.pointerId !== activePointerId)) return;
       diagnostics.record('pointer', outcome, {
-        pointerId: event.pointerId ?? activePointerId,
-        x: Math.round(event.clientX || 0), y: Math.round(event.clientY || 0), ...context,
+        ...context, pointerId: event.pointerId ?? activePointerId,
+        x: Math.round(event.clientX || 0), y: Math.round(event.clientY || 0),
       });
       activePointerId = null;
+      active = false;
       lastMoveAt = 0;
     },
   };

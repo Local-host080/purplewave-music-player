@@ -5,7 +5,7 @@ import YoutubeDock from './YoutubeDock.jsx';
 
 const initialDock = { left: 200, top: 120, hidden: false, side: 'right' };
 
-function Harness({ initial = initialDock, initialMode = 'compact', view = 'Search', expanded = false }) {
+function Harness({ initial = initialDock, initialMode = 'compact', view = 'Search', expanded = false, diagnostics, pointerDiagnostics }) {
   const [dock, setDock] = useState(initial);
   const [mode, setMode] = useState(initialMode);
   return <div className="app-shell" data-view={view} data-player-expanded={expanded ? 'true' : 'false'}>
@@ -20,7 +20,7 @@ function Harness({ initial = initialDock, initialMode = 'compact', view = 'Searc
       <div className="expanded-controls" data-testid="now-playing-controls" />
     </section>}
     <output data-testid="dock-state">{JSON.stringify(dock)}</output>
-    <YoutubeDock dock={dock} setDock={setDock} mode={mode} setMode={setMode} activeView={view} playerExpanded={expanded} playerRef={{ current: null }} current={{ id: 'video' }} playing={false} needsUserPlay={false} />
+    <YoutubeDock dock={dock} setDock={setDock} mode={mode} setMode={setMode} activeView={view} playerExpanded={expanded} playerRef={{ current: null }} current={{ id: 'video' }} playing={false} needsUserPlay={false} diagnostics={diagnostics} pointerDiagnostics={pointerDiagnostics} />
     <div className="player-bar" data-testid="playback-bar" />
   </div>;
 }
@@ -109,6 +109,26 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('YoutubeDock pointer lifecycle', () => {
+  it('records the mounted dock drag, bounds, keyboard and mode events', () => {
+    const diagnostics = { record: vi.fn() };
+    const pointerDiagnostics = { start: vi.fn(), move: vi.fn(), end: vi.fn() };
+    render(<Harness diagnostics={diagnostics} pointerDiagnostics={pointerDiagnostics} />);
+    const handle = screen.getByRole('button', { name: /drag youtube player/i });
+    pointer(handle, 'pointerdown', { pointerId: 7, pointerType: 'touch' });
+    pointer(window, 'pointermove', { pointerId: 7, pointerType: 'touch', clientX: 300, clientY: 210 });
+    pointer(window, 'pointerup', { pointerId: 7, pointerType: 'touch', clientX: 310, clientY: 220 });
+
+    expect(pointerDiagnostics.start).toHaveBeenCalledWith(expect.objectContaining({ pointerId: 7 }), expect.objectContaining({ action: 'dock-drag', targetCategory: 'dock-handle', mode: 'compact' }));
+    expect(pointerDiagnostics.move).toHaveBeenCalledWith(expect.objectContaining({ pointerId: 7 }), expect.objectContaining({ action: 'dock-drag' }));
+    expect(pointerDiagnostics.end).toHaveBeenCalledWith(expect.objectContaining({ pointerId: 7 }), 'up', expect.objectContaining({ moved: true, mode: 'compact', position: { left: 260, top: 180 }, bounds: expect.objectContaining({ left: 260, top: 180 }) }));
+    expect(diagnostics.record).toHaveBeenCalledWith('dock', 'drag-commit', expect.objectContaining({ left: 260, top: 180, hidden: false }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Watch video' }));
+    fireEvent.keyDown(screen.getByRole('button', { name: /drag youtube player/i }), { key: 'ArrowRight' });
+    expect(diagnostics.record).toHaveBeenCalledWith('dock', 'mode-change', { from: 'compact', to: 'watch' });
+    expect(diagnostics.record).toHaveBeenCalledWith('dock', 'keyboard-command', expect.objectContaining({ key: 'ArrowRight', mode: 'watch' }));
+  });
+
   it('keeps the drag affordance in the header, clear of iframe controls', () => {
     render(<Harness />);
     const handle = screen.getByRole('button', { name: /drag youtube player/i });

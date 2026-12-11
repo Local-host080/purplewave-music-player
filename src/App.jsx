@@ -5,7 +5,7 @@ import { resolveYoutubePlaybackEvent } from './youtubePlaybackEvents.js';
 import { claimRoomEndedEvent } from './togetherMode.js';
 import YoutubeDock from './YoutubeDock.jsx';
 
-import { createDiagnostics, createPointerDiagnostics, detectBrowser, installBrowserDiagnostics, attachDiagnosticsDownload } from './diagnostics.js';
+import { createDiagnostics, createPointerDiagnostics, detectBrowser, installBrowserDiagnostics, attachDiagnosticsDownload, shouldEnableDiagnostics } from './diagnostics.js';
 
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
@@ -101,10 +101,28 @@ const [loginError, setLoginError] = useState('');
   const diagnosticsRef = useRef(null);
   const pointerDiagnosticsRef = useRef(null);
   const diagnosticsDownloadRef = useRef(null);
-  const previewDiagnosticsEnabled = import.meta.env.DEV || (import.meta.env.PROD && /\.vercel\.app$/i.test(window.location.hostname) && window.location.hostname !== 'purplewave-music-player.vercel.app');
+  const localDiagnosticsOptIn = import.meta.env.DEV && import.meta.env.VITE_PW_DIAGNOSTICS === '1';
+  const isVercelPreview = import.meta.env.PROD && /\.vercel\.app$/i.test(window.location.hostname) && window.location.hostname !== 'purplewave-music-player.vercel.app';
+  const previewDiagnosticsEnabled = shouldEnableDiagnostics({ isProduction: import.meta.env.PROD, hostname: window.location.hostname, search: window.location.search, localOptIn: localDiagnosticsOptIn });
   if (previewDiagnosticsEnabled && !diagnosticsRef.current) {
     const browser = detectBrowser(navigator.userAgent, navigator);
-    diagnosticsRef.current = createDiagnostics({ environment: { browser: browser.browser, platform: browser.platform, viewport: { width: window.innerWidth, height: window.innerHeight }, screen: { width: window.screen?.width || 0, height: window.screen?.height || 0 }, online: navigator.onLine, language: navigator.language, appVersion: import.meta.env.MODE, deployment: window.location.hostname.endsWith('.vercel.app') ? 'vercel-preview' : 'local' } });
+    const gitRef = import.meta.env.VITE_GIT_COMMIT_REF;
+    const gitSha = import.meta.env.VITE_GIT_COMMIT_SHA;
+    diagnosticsRef.current = createDiagnostics({ environment: {
+      browser: browser.browser,
+      platform: browser.platform,
+      deployment: isVercelPreview ? 'vercel-preview' : 'local-opt-in',
+      deploymentOrigin: window.location.origin,
+      branch: typeof gitRef === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(gitRef) ? gitRef : undefined,
+      commit: typeof gitSha === 'string' && /^[0-9a-f]{7,40}$/i.test(gitSha) ? gitSha : undefined,
+      appVersion: import.meta.env.MODE,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      screen: { width: window.screen?.width || 0, height: window.screen?.height || 0 },
+      orientation: window.screen?.orientation?.type || (window.innerWidth > window.innerHeight ? 'landscape' : 'portrait'),
+      timezoneOffsetMinutes: new Date().getTimezoneOffset(),
+      online: navigator.onLine,
+      language: navigator.language,
+    } });
     pointerDiagnosticsRef.current = createPointerDiagnostics(diagnosticsRef.current);
   }
   useEffect(() => {
@@ -112,10 +130,12 @@ const [loginError, setLoginError] = useState('');
     const removeRuntimeListeners = installBrowserDiagnostics(logger, window);
     const visibility = () => logger.record('runtime', 'visibility', { state: document.visibilityState });
     const network = () => logger.record('network', navigator.onLine ? 'online' : 'offline');
-    const resize = () => logger.record('viewport', 'resize', { width: window.innerWidth, height: window.innerHeight, orientation: screen.orientation?.type || 'unknown' });
-    document.addEventListener('visibilitychange', visibility); window.addEventListener('online', network); window.addEventListener('offline', network); window.addEventListener('resize', resize);
+    const resize = () => logger.record('viewport', 'resize', { width: window.innerWidth, height: window.innerHeight, orientation: window.screen?.orientation?.type || (window.innerWidth > window.innerHeight ? 'landscape' : 'portrait') });
+    const focus = () => logger.record('runtime', 'focus');
+    const blur = () => logger.record('runtime', 'blur');
+    document.addEventListener('visibilitychange', visibility); window.addEventListener('online', network); window.addEventListener('offline', network); window.addEventListener('resize', resize); window.visualViewport?.addEventListener('resize', resize); window.addEventListener('orientationchange', resize); window.addEventListener('focus', focus); window.addEventListener('blur', blur);
     logger.record('app', 'mounted');
-    return () => { removeRuntimeListeners(); document.removeEventListener('visibilitychange', visibility); window.removeEventListener('online', network); window.removeEventListener('offline', network); window.removeEventListener('resize', resize); };
+    return () => { removeRuntimeListeners(); document.removeEventListener('visibilitychange', visibility); window.removeEventListener('online', network); window.removeEventListener('offline', network); window.removeEventListener('resize', resize); window.visualViewport?.removeEventListener('resize', resize); window.removeEventListener('orientationchange', resize); window.removeEventListener('focus', focus); window.removeEventListener('blur', blur); };
   }, []);
   useEffect(() => {
     if (!diagnosticsRef.current || !diagnosticsDownloadRef.current) return;
@@ -181,15 +201,21 @@ useEffect(() => {
   };
 
   const applyRoomState = (row) => {
-    diagnosticsRef.current?.record('together', 'room-state-received', { sequence: Number(row?.command_seq ?? 0), commandType: row?.command_type || null, videoId: row?.current_video_id || null, isPlaying: Boolean(row?.is_playing), updatedAt: row?.updated_at || null });
+    diagnosticsRef.current?.record('together', 'room-state-received', { commandId: row?.command_id || null, sequence: Number(row?.command_seq ?? 0), commandType: row?.command_type || null, videoId: row?.current_video_id || null, isPlaying: Boolean(row?.is_playing), updatedAt: row?.updated_at || null });
     if (!row || !active || playbackMode !== 'together') return;
 
     // Ignore duplicate or out-of-order room events. The database assigns each
     // command an atomic sequence number, so older realtime deliveries cannot
     // roll the player back.
     const incomingSeq = Number(row.command_seq ?? 0);
-    if (incomingSeq < lastRoomCommandSeqRef.current) return;
-    if (incomingSeq === lastRoomCommandSeqRef.current && lastRoomCommandSeqRef.current !== -1) return;
+    if (incomingSeq < lastRoomCommandSeqRef.current) {
+      diagnosticsRef.current?.record('together', 'room-state-ignored', { reason: 'stale-sequence', sequence: incomingSeq, latestSequence: lastRoomCommandSeqRef.current });
+      return;
+    }
+    if (incomingSeq === lastRoomCommandSeqRef.current && lastRoomCommandSeqRef.current !== -1) {
+      diagnosticsRef.current?.record('together', 'room-state-ignored', { reason: 'duplicate-sequence', sequence: incomingSeq });
+      return;
+    }
     lastRoomCommandSeqRef.current = incomingSeq;
     roomControllerIdRef.current = row.command_by || null;
     roomPlaybackCommandRef.current = {
@@ -298,22 +324,36 @@ function makeRoomCommandId() {
 }
 
 async function publishRoomCommand(track, position, shouldPlay, commandType) {
-  diagnosticsRef.current?.record('together', 'command-send', { commandType, videoId: track?.id || null, shouldPlay: Boolean(shouldPlay), position: Math.round(Number(position) || 0), roomReady });
-  if (!isAllowedRoomUser(session?.user?.id) || !roomReady) return;
+  const commandId = makeRoomCommandId();
+  const authorized = isAllowedRoomUser(session?.user?.id);
+  if (!authorized || !roomReady) {
+    diagnosticsRef.current?.record('together', 'command-skipped', { commandId, commandType, reason: authorized ? 'room-not-ready' : 'not-authorized' });
+    return;
+  }
+  const requestStartedAt = performance.now();
+  diagnosticsRef.current?.record('together', 'command-send', { commandId, commandType, videoId: track?.id || null, shouldPlay: Boolean(shouldPlay), position: Math.round(Number(position) || 0), roomReady });
   const { data, error } = await supabase.rpc('pw_publish_room_command', {
     p_room_id: ROOM_ID,
     p_video_id: track?.id || null,
     p_position: Math.max(0, Number(position) || 0),
     p_is_playing: Boolean(shouldPlay),
     p_command_type: commandType,
-    p_command_id: makeRoomCommandId(),
+    p_command_id: commandId,
   });
   if (error) {
+    diagnosticsRef.current?.record('together', 'command-failed', { commandId, commandType, message: error.message });
     console.error(`Could not sync PurpleWave ${commandType}:`, error.message);
     setToast('Could not sync with Cuttu');
     return;
   }
   const row = Array.isArray(data) ? data[0] : data;
+  diagnosticsRef.current?.record('together', 'command-ack', {
+    commandId: row?.command_id || commandId,
+    sequence: row?.command_seq == null ? null : Number(row.command_seq),
+    commandType,
+    latencyMs: Math.max(0, Math.round(performance.now() - requestStartedAt)),
+    isPlaying: row?.is_playing == null ? Boolean(shouldPlay) : Boolean(row.is_playing),
+  });
   if (row?.command_seq != null) {
     lastRoomCommandSeqRef.current = Math.max(lastRoomCommandSeqRef.current, Number(row.command_seq));
     roomControllerIdRef.current = row.command_by || session.user.id;
@@ -373,7 +413,7 @@ useEffect(() => {
           if (current?.id) event.target.cueVideoById({ videoId: current.id, startSeconds: Math.max(0, Number(playbackPosition) || 0) });
         },
         onStateChange: (event) => {
-          diagnosticsRef.current?.record('youtube', 'player-state', { state: event.data, videoId: event.target?.getVideoData?.()?.video_id || null, currentVideoId: activeVideoIdRef.current, intent: playbackIntentRef.current });
+          diagnosticsRef.current?.record('youtube', 'player-state', { state: event.data, actualPlaying: event.data === window.YT.PlayerState.PLAYING, desiredPlaying: playbackIntentRef.current, videoId: event.target?.getVideoData?.()?.video_id || null, currentVideoId: activeVideoIdRef.current });
           const eventVideoId = event.target?.getVideoData?.()?.video_id || null;
           const action = resolveYoutubePlaybackEvent({
             state: event.data,
@@ -559,6 +599,7 @@ async function changePlaybackMode(mode) {
   const ok = await savePreferences({ playback_mode: mode });
   if (!ok) return;
   setPlaybackMode(mode);
+  diagnosticsRef.current?.record('mode', 'changed', { to: mode });
   if (mode === 'personal' && session?.user?.id) {
     const { data, error } = await supabase.from('pw_personal_playback').select('*').eq('user_id', session.user.id).maybeSingle();
     if (error) console.error('Could not load personal playback:', error.message);
@@ -726,6 +767,7 @@ useEffect(() => {
     // Start from the actual tap handler; this is important on iOS and Android.
     const player = youtubePlayerRef.current;
     if (playerReady && player && typeof player.loadVideoById === 'function') {
+      diagnosticsRef.current?.record('youtube', 'autoplay-attempt', { videoId: track.id, source: 'track-selection' });
       lastLoadedVideoRef.current = track.id;
       player.loadVideoById({ videoId: track.id, startSeconds: 0 });
       setNeedsUserPlay(false);
@@ -746,6 +788,7 @@ useEffect(() => {
     // Keep the command inside the real button click, not only in a React effect.
     if (nextPlaying) {
       if (playerReady && player) {
+        diagnosticsRef.current?.record('youtube', 'autoplay-attempt', { videoId: current.id, source: 'user-action', userGesture: true });
         if (lastLoadedVideoRef.current !== current.id) {
           lastLoadedVideoRef.current = current.id;
           player.loadVideoById?.({ videoId: current.id, startSeconds: Math.max(0, currentTime || playbackPosition || 0) });
@@ -769,6 +812,7 @@ useEffect(() => {
     if (!player || !current?.id) return;
     activeVideoIdRef.current = current.id;
     playbackIntentRef.current = true;
+    diagnosticsRef.current?.record('youtube', 'autoplay-attempt', { videoId: current.id, source: 'together-remote', userGesture: true });
     // This function is called directly from the visible button click.
     if (lastLoadedVideoRef.current !== current.id) {
       lastLoadedVideoRef.current = current.id;
@@ -781,12 +825,14 @@ useEffect(() => {
   }
   function seekToPosition(value) {
     const seconds = Math.max(0, Number(value) || 0);
+    diagnosticsRef.current?.record('playback', 'seek-intent', { videoId: current?.id || null, position: Math.round(seconds), mode: playbackMode });
     setCurrentTime(seconds);
     youtubePlayerRef.current?.seekTo?.(seconds, true);
   }
 
   async function publishSeekPosition(value) {
     const seconds = Math.max(0, Number(value) || 0);
+    diagnosticsRef.current?.record('playback', 'seek-publish', { videoId: current?.id || null, position: Math.round(seconds), mode: playbackMode });
     if (!session?.user?.id) return;
     if (playbackMode === 'personal') {
       const { error } = await supabase.from('pw_personal_playback').upsert({ user_id: session.user.id, current_video_id: current?.id || null, title: current?.title || null, artist: current?.artist || null, thumbnail: current?.thumbnail || (current?.id ? thumb(current.id) : null), playback_position: seconds, is_playing: playing, updated_at: new Date().toISOString() }, { onConflict: 'user_id' });
@@ -860,18 +906,23 @@ useEffect(() => {
       return;
     }
     setSearching(true);
+    const requestStartedAt = performance.now();
+    let responseStatus = null;
     try {
       const url = new URL('https://www.googleapis.com/youtube/v3/search');
       url.search = new URLSearchParams({ part: 'snippet', q: term, type: 'video', videoCategoryId: '10', maxResults: '12', key: apiKey }).toString();
       const res = await fetch(url);
+      responseStatus = Number(res.status);
       const data = await res.json();
       if (!res.ok) throw new Error('YouTube search is temporarily unavailable. Please try again.');
+      diagnosticsRef.current?.record('network', 'request-complete', { method: 'GET', origin: 'https://www.googleapis.com', path: '/youtube/v3/search', status: responseStatus, durationMs: Math.round(performance.now() - requestStartedAt) });
       const matches = (data.items || []).filter(item => item.id?.videoId && item.snippet).map(item => ({
         id: item.id.videoId, title: item.snippet.title, artist: item.snippet.channelTitle,
         duration: 'YouTube', thumbnail: item.snippet.thumbnails?.high?.url
       }));
       if (requestId === searchRequestRef.current) setResults(matches);
     } catch {
+      diagnosticsRef.current?.record('network', 'request-failed', { method: 'GET', origin: 'https://www.googleapis.com', path: '/youtube/v3/search', status: responseStatus, failure: responseStatus === null ? 'network-or-blocked' : 'http-or-response-error', durationMs: Math.max(0, Math.round(performance.now() - requestStartedAt)) });
       if (requestId === searchRequestRef.current) {
         setError('Could not search YouTube. Please try again.');
         setResults([]);
@@ -978,7 +1029,7 @@ if (!session) {
 
       {queueOpen && <div className="queue-panel"><div className="queue-header"><strong>Up next</strong><button className="icon-button" onClick={() => setQueueOpen(false)}><X/></button></div><div className="now-playing-label">NOW PLAYING</div>{current && <div className="queue-current"><img src={thumb(current.id)} alt=""/><div><strong>{current.title}</strong><span>{current.artist}</span></div></div>}<div className="now-playing-label">NEXT IN QUEUE</div>{queue.map(t=><button className="queue-item" key={t.id} onClick={() => playTrack(t)}><img src={thumb(t.id)} alt=""/><span>{t.title}<small>{t.artist}</small></span><Play size={15}/></button>)}</div>}
 
-      <YoutubeDock dock={youtubeDock} setDock={setYoutubeDock} mode={videoDisplayMode} setMode={setVideoDisplayMode} activeView={activeView} playerExpanded={playerExpanded} playerRef={playerRef} playerError={playerError} current={current} needsUserPlay={needsUserPlay} playing={playing} startRemotePlayback={startRemotePlayback} />
+      <YoutubeDock dock={youtubeDock} setDock={setYoutubeDock} mode={videoDisplayMode} setMode={setVideoDisplayMode} activeView={activeView} playerExpanded={playerExpanded} playerRef={playerRef} playerError={playerError} current={current} needsUserPlay={needsUserPlay} playing={playing} startRemotePlayback={startRemotePlayback} pointerDiagnostics={pointerDiagnosticsRef.current} diagnostics={diagnosticsRef.current} />
 
       <div className={`player-bar ${playerExpanded ? 'expanded' : ''}`}>
         <div className="player-track" onClick={() => setPlayerExpanded(v => !v)}><img src={current ? thumb(current.id) : ''} alt=""/><div><strong>{current?.title || 'Choose a track'}</strong><span>{current?.artist || 'Your music is waiting'}</span></div><button className={`icon-button like-button ${liked.some(t => t.id === current?.id) ? 'liked' : ''}`} onClick={e => { e.stopPropagation(); current && toggleLike(current); }}><Heart size={18} fill={liked.some(t => t.id === current?.id) ? 'currentColor' : 'none'}/></button></div>

@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { getYoutubeDockKeyboardState, isTypingTarget } from './youtubeDockKeyboard.js';
 
 /** Floating YouTube dock. Playback's iframe stays mounted across every dock transition. */
-export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, playerExpanded, playerRef, playerError, current, needsUserPlay, playing, startRemotePlayback }) {
+export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, playerExpanded, playerRef, playerError, current, needsUserPlay, playing, startRemotePlayback, pointerDiagnostics, diagnostics }) {
   const panelRef = useRef(null);
   const dragRef = useRef(null);
   const layoutStateRef = useRef({ mode, activeView, playerExpanded });
@@ -53,6 +53,7 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     if (isTypingTarget(event.target) || event.altKey || event.ctrlKey || event.metaKey) return;
     event.preventDefault();
     event.stopPropagation();
+    diagnostics?.record('dock', 'keyboard-command', { key: event.key, hidden: dock.hidden, mode });
     const panel = panelRef.current;
     const rect = panel?.getBoundingClientRect();
     const next = getYoutubeDockKeyboardState(
@@ -106,17 +107,27 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     }
     const dx = drag.lastX - drag.startX;
     const dy = drag.lastY - drag.startY;
-    if (drag.moved) {
-      const position = clamp(drag.left + dx, drag.top + dy);
-      const width = drag.panel.offsetWidth || (mode === 'watch' ? 394 : 252);
-      const swipeAway = !cancelled
-        && Math.abs(dx) > 85
-        && Math.abs(dx) > Math.abs(dy) * 1.2
-        && ((dx < 0 && position.left <= 24) || (dx > 0 && position.left + width >= innerWidth - 24));
+    const committed = drag.moved;
+    const position = committed ? clamp(drag.left + dx, drag.top + dy) : { left: dock.left ?? drag.left, top: dock.top ?? drag.top };
+    const width = drag.panel.offsetWidth || (mode === 'watch' ? 394 : 252);
+    const height = drag.panel.offsetHeight || (mode === 'watch' ? 260 : 190);
+    const swipeAway = committed && !cancelled
+      && Math.abs(dx) > 85
+      && Math.abs(dx) > Math.abs(dy) * 1.2
+      && ((dx < 0 && position.left <= 24) || (dx > 0 && position.left + width >= innerWidth - 24));
+    pointerDiagnostics?.end(event, cancelled ? 'cancel' : 'up', {
+      action: 'dock-drag', moved: drag.moved, hiddenAtStart: drag.hiddenAtStart,
+      dx: Math.round(dx), dy: Math.round(dy), mode, position,
+      bounds: { left: Math.round(position.left), top: Math.round(position.top), right: Math.round(position.left + width), bottom: Math.round(position.top + height) },
+      hidden: swipeAway || (cancelled ? dock.hidden : false),
+    });
+    if (committed) {
       // Keep the rendered coordinates in sync before transient drag styles are removed.
       drag.panel.style.setProperty('--pw-dock-left', `${position.left}px`);
       drag.panel.style.setProperty('--pw-dock-top', `${position.top}px`);
-      setDock(prev => ({ ...prev, ...position, hidden: swipeAway, side: swipeAway ? (dx < 0 ? 'left' : 'right') : position.left + width / 2 < innerWidth / 2 ? 'left' : 'right' }));
+      const side = swipeAway ? (dx < 0 ? 'left' : 'right') : position.left + width / 2 < innerWidth / 2 ? 'left' : 'right';
+      diagnostics?.record('dock', cancelled ? 'drag-cancel' : swipeAway ? 'swipe-away' : 'drag-commit', { ...position, side, hidden: swipeAway, cancelled, mode });
+      setDock(prev => ({ ...prev, ...position, hidden: swipeAway, side }));
     } else if (drag.hiddenAtStart) setDock(prev => ({ ...prev, hidden: false }));
     cleanup(drag);
   };
@@ -129,6 +140,7 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     const dx = event.clientX - drag.startX;
     const dy = event.clientY - drag.startY;
     if (Math.abs(dx) + Math.abs(dy) > 5) drag.moved = true;
+    pointerDiagnostics?.move(event, { action: 'dock-drag', moved: drag.moved, mode });
     if (!drag.moved) return;
     const position = clamp(drag.left + dx, drag.top + dy);
     drag.panel.style.setProperty('--pw-drag-x', `${position.left - drag.left}px`);
@@ -144,6 +156,7 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     const width = panel.offsetWidth || 252;
     const left = dock.hidden ? (dock.side === 'left' ? 8 : Math.max(8, innerWidth - width - 8)) : rect.left;
     const top = dock.hidden ? clamp(left, rect.top).top : rect.top;
+    pointerDiagnostics?.start(event, { action: 'dock-drag', targetCategory: 'dock-handle', mode, hidden: dock.hidden, position: { left: Math.round(left), top: Math.round(top) }, bounds: { left: Math.round(rect.left), top: Math.round(rect.top), right: Math.round(rect.right), bottom: Math.round(rect.bottom) } });
     const drag = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, lastX: event.clientX, lastY: event.clientY, left, top, moved: false, hiddenAtStart: dock.hidden, panel, handle: event.currentTarget };
     drag.move = move;
     drag.end = event => finish(event);
@@ -194,7 +207,7 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
   }, []);
 
   return <section ref={panelRef} id="youtube-player-panel" className={`youtube-player-panel ${mode} ${dock.left !== null && dock.top !== null ? 'has-custom-position' : ''} ${dock.hidden ? `dock-hidden dock-hidden-${dock.side}` : ''}`} aria-label="YouTube player" style={dock.left !== null && dock.top !== null ? { left: `${dock.left}px`, top: `${dock.top}px`, right: 'auto', bottom: 'auto', '--pw-dock-left': `${dock.left}px`, '--pw-dock-top': `${dock.top}px` } : undefined}>
-    <div className="youtube-player-heading"><button type="button" className={`youtube-dock-handle ${dock.hidden ? 'is-edge-handle' : ''}`} aria-label={dock.hidden ? 'Bring YouTube player back' : 'Drag YouTube player'} title={dock.hidden ? 'Drag to bring player back' : 'Drag to move player'} aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight H" aria-controls="youtube-player-panel" aria-expanded={!dock.hidden} aria-describedby="youtube-dock-help" onPointerDown={begin} onKeyDown={handleKeyDown} onClick={() => { if (dock.hidden) setDock(prev => ({ ...prev, hidden: false })); }}><span /></button><div className="youtube-view-switch"><button className={mode === 'compact' ? 'active' : ''} onClick={() => setMode('compact')}>Compact</button><button className={mode === 'watch' ? 'active' : ''} onClick={() => setMode('watch')}>Watch video</button></div></div>
+    <div className="youtube-player-heading"><button type="button" className={`youtube-dock-handle ${dock.hidden ? 'is-edge-handle' : ''}`} aria-label={dock.hidden ? 'Bring YouTube player back' : 'Drag YouTube player'} title={dock.hidden ? 'Drag to bring player back' : 'Drag to move player'} aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight H" aria-controls="youtube-player-panel" aria-expanded={!dock.hidden} aria-describedby="youtube-dock-help" onPointerDown={begin} onKeyDown={handleKeyDown} onClick={() => { if (dock.hidden) { diagnostics?.record('dock', 'restore-click', { side: dock.side, mode }); setDock(prev => ({ ...prev, hidden: false })); } }}><span /></button><div className="youtube-view-switch"><button className={mode === 'compact' ? 'active' : ''} onClick={() => { diagnostics?.record('dock', 'mode-change', { from: mode, to: 'compact' }); setMode('compact'); }}>Compact</button><button className={mode === 'watch' ? 'active' : ''} onClick={() => { diagnostics?.record('dock', 'mode-change', { from: mode, to: 'watch' }); setMode('watch'); }}>Watch video</button></div></div>
     <span id="youtube-dock-help" className="pw-visually-hidden">With this handle focused, use arrow keys to move the player 40 pixels. Press Shift and Left or Right to dock it to that edge. Press H to hide it. Focus the edge handle and press Enter or Space to restore it.</span>
     <div className="youtube-embed" aria-label="Official YouTube video player"><div ref={playerRef} id="purplewave-youtube-player" /></div>
     {playerError && <div className="youtube-player-message error" role="status"><span>{playerError}</span>{current?.id && <a href={`https://www.youtube.com/watch?v=${encodeURIComponent(current.id)}`} target="_blank" rel="noreferrer">Open in YouTube</a>}</div>}
