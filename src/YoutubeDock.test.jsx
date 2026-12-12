@@ -361,3 +361,75 @@ describe('YoutubeDock phone playback bar clearance', () => {
     await waitFor(() => expect(readDock()).toMatchObject({ left: 540, top: 402 }));
   });
 });
+
+// Regression coverage for D3 (#38): a mouse swipe-away ends with a trailing click on the handle,
+// which used to restore the dock it had just hidden.
+describe('YoutubeDock trailing click after a drag', () => {
+  const handle = () => screen.getByRole('button', { name: /drag youtube player|bring youtube player back/i });
+  // A real mouse/touch click has detail >= 1; keyboard and programmatic clicks have detail 0.
+  const pointerClick = () => fireEvent.click(handle(), { detail: 1 });
+  const mouseSwipeLeft = () => {
+    beginAndMove({ pointerType: 'mouse', startX: 250, startY: 160, endX: -20, endY: 162 });
+    pointer(window, 'pointerup', { pointerType: 'mouse', clientX: -20, clientY: 162 });
+  };
+
+  it('keeps a mouse swipe-away hidden after the trailing click', async () => {
+    render(<Harness />);
+    mouseSwipeLeft();
+    await waitFor(() => expect(readDock()).toMatchObject({ hidden: true, side: 'left' }));
+    pointerClick();
+    expect(readDock()).toMatchObject({ hidden: true, side: 'left' });
+  });
+
+  it('still restores the hidden dock on an ordinary click afterwards', async () => {
+    render(<Harness />);
+    mouseSwipeLeft();
+    await waitFor(() => expect(readDock().hidden).toBe(true));
+    pointerClick();
+    pointer(handle(), 'pointerdown', { pointerType: 'mouse', clientX: 10, clientY: 160 });
+    pointer(window, 'pointerup', { pointerType: 'mouse', clientX: 10, clientY: 160 });
+    pointerClick();
+    await waitFor(() => expect(readDock().hidden).toBe(false));
+  });
+
+  it('does not treat a simple click with a few pixels of jitter as a drag', async () => {
+    const diagnostics = { record: vi.fn() };
+    render(<Harness diagnostics={diagnostics} />);
+    pointer(handle(), 'pointerdown', { pointerType: 'mouse', clientX: 250, clientY: 160 });
+    pointer(window, 'pointermove', { pointerType: 'mouse', clientX: 252, clientY: 161 });
+    pointer(window, 'pointerup', { pointerType: 'mouse', clientX: 252, clientY: 161 });
+    pointerClick();
+    expect(readDock()).toMatchObject({ left: 200, top: 120, hidden: false });
+    expect(diagnostics.record.mock.calls.map(call => call[1])).not.toContain('drag-commit');
+    // No suppression was armed: hiding with the keyboard and clicking restores at once.
+    fireEvent.keyDown(handle(), { key: 'h' });
+    await waitFor(() => expect(readDock().hidden).toBe(true));
+    pointerClick();
+    await waitFor(() => expect(readDock().hidden).toBe(false));
+  });
+
+  it('restores from the keyboard even when a swipe-away was not followed by a click', async () => {
+    render(<Harness />);
+    mouseSwipeLeft(); // released off the handle, so the browser sends no click
+    await waitFor(() => expect(readDock().hidden).toBe(true));
+    fireEvent.click(handle(), { detail: 0 }); // Enter/Space on the focused edge handle
+    await waitFor(() => expect(readDock().hidden).toBe(false));
+  });
+
+  const interruptions = [
+    ['pointer cancellation', () => pointer(window, 'pointercancel', { pointerType: 'mouse', clientX: 120, clientY: 162 })],
+    ['window blur', () => fireEvent(window, new Event('blur'))],
+  ];
+  it.each(interruptions)('leaves no stale suppression after %s', async (_name, interrupt) => {
+    render(<Harness />);
+    mouseSwipeLeft(); // arms suppression; no trailing click arrives
+    await waitFor(() => expect(readDock().hidden).toBe(true));
+    beginAndMove({ pointerType: 'mouse', startX: 10, startY: 160, endX: 120, endY: 162 });
+    interrupt();
+    await waitFor(() => expect(readDock().hidden).toBe(false));
+    fireEvent.keyDown(handle(), { key: 'h' });
+    await waitFor(() => expect(readDock().hidden).toBe(true));
+    pointerClick();
+    await waitFor(() => expect(readDock().hidden).toBe(false));
+  });
+});
