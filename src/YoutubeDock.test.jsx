@@ -419,6 +419,7 @@ describe('YoutubeDock trailing click after a drag', () => {
   const interruptions = [
     ['pointer cancellation', () => pointer(window, 'pointercancel', { pointerType: 'mouse', clientX: 120, clientY: 162 })],
     ['window blur', () => fireEvent(window, new Event('blur'))],
+    ['lost pointer capture', () => pointer(window, 'lostpointercapture', { pointerType: 'mouse', clientX: 120, clientY: 162 })],
   ];
   it.each(interruptions)('leaves no stale suppression after %s', async (_name, interrupt) => {
     render(<Harness />);
