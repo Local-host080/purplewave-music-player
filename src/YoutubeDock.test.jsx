@@ -171,6 +171,39 @@ describe('YoutubeDock pointer lifecycle', () => {
     expect(screen.getByLabelText('YouTube player').classList.contains('is-dragging')).toBe(false);
   });
 
+  // Regression coverage for #33: interrupted drags must keep the last valid
+  // position, end the drag and detach every window/document listener.
+  const interruptions = [
+    ['lost pointer capture', () => fireEvent(window, new Event('lostpointercapture'))],
+    ['window blur', () => fireEvent(window, new Event('blur'))],
+    ['tab becoming hidden', () => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+      fireEvent(document, new Event('visibilitychange'));
+    }],
+  ];
+  it.each(interruptions)('ends the drag on %s and keeps the latest valid position', async (_name, interrupt) => {
+    render(<Harness />);
+    beginAndMove();
+    interrupt();
+    await waitFor(() => expect(readDock()).toMatchObject({ left: 250, top: 170, hidden: false }));
+    const panel = screen.getByLabelText('YouTube player');
+    expect(panel.classList.contains('is-dragging')).toBe(false);
+    expect(panel.style.getPropertyValue('--pw-drag-x')).toBe('');
+    pointer(window, 'pointermove', { clientX: 500, clientY: 400 });
+    pointer(window, 'pointerup', { clientX: 500, clientY: 400 });
+    expect(readDock()).toMatchObject({ left: 250, top: 170 });
+    delete document.visibilityState;
+  });
+
+  it('ignores a visibilitychange that leaves the tab visible', () => {
+    render(<Harness />);
+    beginAndMove();
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    fireEvent(document, new Event('visibilitychange'));
+    expect(screen.getByLabelText('YouTube player').classList.contains('is-dragging')).toBe(true);
+    delete document.visibilityState;
+  });
+
   it('clamps to viewport after rotation without resetting a valid position', async () => {
     render(<Harness />);
     beginAndMove({ startX: 250, startY: 160, endX: 900, endY: 900 });
