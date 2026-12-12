@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/purplewave-smoke.yml"
+      - "scripts/smoke-check.sh"
 
 permissions:
   contents: read
@@ -21,36 +22,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v4
+
       - name: Check public PurpleWave login pages
         shell: bash
         run: |
-          set -euo pipefail
-          for url in \
+          bash scripts/smoke-check.sh \
             "https://purplewave-music-player.vercel.app/" \
-            "https://local-host080.github.io/purplewave-music-player/"; do
-            echo "Checking $url"
-            body="$(mktemp)"
-            status="$(curl --location --silent --show-error --output "$body" --write-out '%{http_code}' --max-time 30 "$url")"
-            if [ "$status" != "200" ]; then
-              echo "::error::HTTP $status from $url"
-              cat "$body"
-              exit 1
-            fi
-            grep -qi "Welcome to PurpleWave" "$body" || {
-              echo "::error::PurpleWave login screen marker missing from $url"
-              cat "$body"
-              exit 1
-            }
-            grep -qi 'type="email"' "$body" || {
-              echo "::error::Email login field missing from $url"
-              cat "$body"
-              exit 1
-            }
-            grep -qi 'type="password"' "$body" || {
-              echo "::error::Password login field missing from $url"
-              cat "$body"
-              exit 1
-            }
-            echo "PASS: $url returned HTTP 200 and the expected sign-in form."
-            rm -f "$body"
-          done
+            "https://local-host080.github.io/purplewave-music-player/"
