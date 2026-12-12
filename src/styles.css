@@ -1302,6 +1302,29 @@
 .app-shell[data-player-expanded="true"] .mobile-player-overlay {
   padding-bottom: calc(var(--pw-expanded-dock-reserve, 310px) + env(safe-area-inset-bottom)) !important;
 }
+/* Now Playing (#36): keep controls clear of the dock.
+   - A playback error message shrinks and scrolls inside the dock instead of spilling onto the playback bar
+     (the panel itself keeps overflow visible so the drag handle outside its edge is not clipped).
+   - On portrait phones the artwork shrinks first, so the controls fit above the dock reserve on short screens.
+   - On tablets the volume row is centred like the other controls instead of hugging the dock side. */
+.app-shell[data-player-expanded="true"] .youtube-player-panel .youtube-player-message {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+@media (max-width: 760px) and (orientation: portrait) {
+  .app-shell[data-player-expanded="true"] .mobile-player-overlay .expanded-art {
+    flex: 0 1 auto !important;
+    width: auto !important;
+    height: min(58vw, 245px) !important;
+    min-height: 56px !important;
+    aspect-ratio: 1 / 1 !important;
+  }
+}
+@media (min-width: 761px) and (max-width: 1100px) {
+  .app-shell[data-player-expanded="true"] .mobile-player-overlay .expanded-volume { align-self: center !important; }
+}
 
 /* Persisted coordinates and transform-based drag motion override layout anchors. */
 .youtube-player-panel.is-dragging,

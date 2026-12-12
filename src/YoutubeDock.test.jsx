@@ -380,6 +380,27 @@ describe('YoutubeDock phone playback bar clearance', () => {
     expect(document.querySelector('.app-shell').style.getPropertyValue('--pw-dock-bar-clearance')).toBe('120px');
   });
 
+  it('keeps Now Playing controls clear of the dock on short phones, tablets and playback errors', async () => {
+    // jsdom does not apply this stylesheet, so guard the rules (#36). Browser geometry is in the PR.
+    const css = (await import('node:fs')).readFileSync('src/styles.css', 'utf8');
+    const block = (selector, from = 0) => css.slice(css.indexOf(`${selector} {`, from)).split('}')[0];
+    const portrait = css.indexOf('@media (max-width: 760px) and (orientation: portrait) {');
+    expect(portrait).toBeGreaterThan(-1);
+    // Short portrait phones: artwork height may shrink so the controls stay above the dock reserve.
+    const art = block('.app-shell[data-player-expanded="true"] .mobile-player-overlay .expanded-art', portrait);
+    expect(art).toContain('flex: 0 1 auto !important');
+    expect(art).toContain('height: min(58vw, 245px) !important');
+    expect(art).toContain('aspect-ratio: 1 / 1 !important');
+    // Tablets/1024px: the volume row is centred like the controls instead of sliding under the dock.
+    expect(css).toMatch(/@media \(min-width: 761px\) and \(max-width: 1100px\) \{\s*\.app-shell\[data-player-expanded="true"\] \.mobile-player-overlay \.expanded-volume \{ align-self: center !important; \}/);
+    // Playback errors scroll inside the dock; the panel itself must not clip its outside drag handle.
+    const message = block('.app-shell[data-player-expanded="true"] .youtube-player-panel .youtube-player-message');
+    expect(message).toContain('min-height: 0');
+    expect(message).toContain('overflow-y: auto');
+    const panel = css.split('.app-shell[data-player-expanded="true"] .youtube-player-panel {')[1].split('}')[0];
+    expect(panel).not.toMatch(/overflow/);
+  });
+
   it('keeps the desktop clearance at the rendered 88px bar plus 20px', async () => {
     barHeight = 88;
     render(<Harness view="Explore" />);
