@@ -1,5 +1,15 @@
 # CLAUDE.md
 
+@AGENTS.md
+
+## PurpleWave specifics
+
+- Commands: `npm ci`, `npm test` (node --test + vitest), `npm run build`. GitHub Pages build: `GITHUB_ACTIONS=true npm run build` (changes the base path to `/purplewave-music-player/`).
+- Invariants: exactly two authorised accounts; private room `purplewave-private`; room writes only via `pw_publish_room_command`; Personal Mode never publishes room commands; YouTube playback only through the official embed; $0 infrastructure.
+- Owner-approved autonomy: work through the backlog without waiting for per-task instructions, but stop and ask before anything under AGENTS.md "Safety boundaries" or anything irreversible.
+
+## General engineering guidelines
+
 Behavioral guidelines to reduce common LLM coding mistakes. Merge with project-specific instructions as needed.
 
 **Tradeoff:** These guidelines bias toward caution over speed. For trivial tasks, use judgment.
