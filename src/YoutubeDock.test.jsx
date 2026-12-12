@@ -352,6 +352,18 @@ describe('YoutubeDock phone playback bar clearance', () => {
     expect(JSON.parse(localStorage.getItem('pw-youtube-dock-v1'))).toMatchObject({ left: 40, top: 300 });
   });
 
+  it('uses the measured clearance for the default tablet position, which Watch video relies on', async () => {
+    // jsdom does not apply media queries, so guard the stylesheet rule that reads the variable.
+    const css = (await import('node:fs')).readFileSync('src/styles.css', 'utf8');
+    const tablet = css.split('@media (min-width: 761px) and (max-width: 1100px) {')[1];
+    expect(tablet).toMatch(/\.youtube-player-panel \{[^}]*bottom: var\(--pw-dock-bar-clearance, 108px\)/);
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 768 });
+    barHeight = 88;
+    render(<Harness view="Explore" initial={{ left: null, top: null, hidden: false, side: 'right' }} initialMode="watch" />);
+    expect(document.querySelector('.app-shell').style.getPropertyValue('--pw-dock-bar-clearance')).toBe('108px');
+  });
+
   it('keeps the desktop clearance at the rendered 88px bar plus 20px', async () => {
     barHeight = 88;
     render(<Harness view="Explore" />);

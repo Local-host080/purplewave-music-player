@@ -762,7 +762,8 @@
   .mobile-player-overlay .expanded-art { width: min(100%, 360px); }
   .mobile-player-overlay h2 { font-size: clamp(25px, 3.2vw, 36px); }
   .mobile-player-overlay .expanded-controls .play-button { width: 68px; height: 68px; }
-  .youtube-player-panel { width: 210px; right: 18px; bottom: 18px; }
+  /* Clear the rendered playback bar; Watch video has no more specific bottom rule here. */
+  .youtube-player-panel { width: 210px; right: 18px; bottom: var(--pw-dock-bar-clearance, 108px); }
 }
 
 /* Phone: intentional vertical composition, no oversized empty spaces */
