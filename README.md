@@ -39,3 +39,7 @@ Playback uses the official YouTube embedded player (`youtube-nocookie.com`). You
 The current UI includes demo tracks, search, likes, recently played, local playlists, queue, shuffle/repeat toggles, volume UI, keyboard shortcuts (Space / arrow keys), and responsive layouts. Some playback controls are frontend controls and are not yet synchronized with the embedded iframe's actual playback state; a follow-up integration step can wire these through the YouTube IFrame Player API.
 
 The draggable YouTube dock transition tests are part of `npm test`; they exercise the same pure release-decision helper used by the UI. Browser-level pointer, touch, and iframe integration checks are still required.
+
+## Preview QA
+
+See [preview diagnostics](docs/preview-diagnostics.md) for opt-in, export, privacy, and current storage limitations.
