@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveYoutubePlaybackEvent } from './youtubePlaybackEvents.js';
+import { resolveYoutubePlaybackEvent, getPlaybackDisplayState } from './youtubePlaybackEvents.js';
 
 const playingState = { PLAYING: 1, PAUSED: 2, ENDED: 0 };
 
@@ -38,4 +38,22 @@ test('an ENDED event cannot override an intentional pause', () => {
     state: playingState.ENDED, playingState,
     activeVideoId: 'track-a', eventVideoId: 'track-a', playbackIntent: false,
   }), 'ignore');
+});
+
+test('a blocked start never shows Pause in the bar while the dock asks for a tap (#36)', () => {
+  // Desired playing (e.g. Together room is_playing or restored session), iframe not started yet.
+  assert.deepEqual(getPlaybackDisplayState({ playing: true, needsUserPlay: true }), { showPause: false, showTapToStart: true, toggleAction: 'start' });
+  // iframe reported PLAYING.
+  assert.deepEqual(getPlaybackDisplayState({ playing: true, needsUserPlay: false }), { showPause: true, showTapToStart: false, toggleAction: 'pause' });
+  // Paused: a stale needsUserPlay flag cannot show the tap prompt.
+  assert.deepEqual(getPlaybackDisplayState({ playing: false, needsUserPlay: true }), { showPause: false, showTapToStart: false, toggleAction: 'play' });
+  assert.deepEqual(getPlaybackDisplayState({ playing: false, needsUserPlay: false }), { showPause: false, showTapToStart: false, toggleAction: 'play' });
+});
+
+test('play/pause controls and the tap prompt agree in every state', () => {
+  for (const playing of [true, false]) for (const needsUserPlay of [true, false]) {
+    const s = getPlaybackDisplayState({ playing, needsUserPlay });
+    assert.equal(s.showPause && s.showTapToStart, false);
+    assert.equal(s.toggleAction === 'pause', s.showPause);
+  }
 });

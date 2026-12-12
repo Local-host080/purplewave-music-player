@@ -66,3 +66,34 @@ export function createRoomCommandQueue() {
     },
   };
 }
+
+// A room lookup that has not answered by then is reported as a timeout instead of "Checking…" forever.
+export const ROOM_CHECK_TIMEOUT_MS = 10000;
+export const ROOM_CHECK_RETRY_DELAYS_MS = [5000, 15000, 30000];
+
+export const ROOM_STATUS_TEXT = {
+  checking: 'Checking Together room...',
+  connected: 'Together room connected',
+  unprovisioned: 'Together room is not provisioned',
+  error: 'Room connection failed',
+  timeout: 'Together room check timed out, retrying...',
+  unavailable: 'Together room unavailable',
+  disconnected: 'Together room disconnected',
+};
+
+/** Resolve a Supabase room lookup to { kind, row }, converting hangs and thrown errors into results. */
+export function checkRoom(request, { timeoutMs = ROOM_CHECK_TIMEOUT_MS, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+  let timer;
+  const timeout = new Promise(resolve => { timer = setTimer(() => resolve({ kind: 'timeout', row: null }), timeoutMs); });
+  const lookup = Promise.resolve(request).then(
+    ({ data, error } = {}) => error ? { kind: 'error', row: null, message: error.message } : data ? { kind: 'connected', row: data } : { kind: 'unprovisioned', row: null },
+    error => ({ kind: 'error', row: null, message: error?.message || String(error) })
+  );
+  return Promise.race([lookup, timeout]).finally(() => clearTimer(timer));
+}
+
+/** Delay before retrying a failed or timed-out check, or null once retries are exhausted. */
+export function nextRoomRetryDelay(kind, attempt) {
+  if (kind !== 'timeout' && kind !== 'error') return null;
+  return ROOM_CHECK_RETRY_DELAYS_MS[attempt] ?? null;
+}

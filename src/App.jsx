@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
 import { isAllowedRoomUser } from './roomAuthorization.js';
-import { resolveYoutubePlaybackEvent } from './youtubePlaybackEvents.js';
-import { claimRoomEndedEvent } from './togetherMode.js';
+import { resolveYoutubePlaybackEvent, getPlaybackDisplayState, AUTOPLAY_CONFIRM_MS } from './youtubePlaybackEvents.js';
+import { claimRoomEndedEvent, checkRoom, nextRoomRetryDelay, ROOM_STATUS_TEXT } from './togetherMode.js';
 import YoutubeDock from './YoutubeDock.jsx';
 
 import { createDiagnostics, createPointerDiagnostics, detectBrowser, installBrowserDiagnostics, attachDiagnosticsDownload, shouldEnableDiagnostics } from './diagnostics.js';
@@ -82,6 +82,7 @@ const [loginError, setLoginError] = useState('');
   const [youtubeDock, setYoutubeDock] = useState(() => readStore('pw-youtube-dock-v1', { left: null, top: null, hidden: false, side: 'right' }));
   const [playerError, setPlayerError] = useState('');
   const [needsUserPlay, setNeedsUserPlay] = useState(false);
+  const playbackDisplay = getPlaybackDisplayState({ playing, needsUserPlay });
   const [remoteSeekRequest, setRemoteSeekRequest] = useState(null);
   const playerRef = useRef(null);
   const youtubePlayerRef = useRef(null);
@@ -175,34 +176,42 @@ useEffect(() => {
   }
 
   let active = true;
+  let retryTimer = null;
+  let retryAttempt = 0;
 
+  // Bounded: a hung lookup times out, and failures retry on a fixed schedule before reporting unavailable.
   const refreshRoomState = async () => {
-    const { data, error } = await supabase
-      .from('pw_room')
-      .select('*')
-      .eq('id', ROOM_ID)
-      .maybeSingle();
-
+    clearTimeout(retryTimer);
+    const result = await checkRoom(supabase.from('pw_room').select('*').eq('id', ROOM_ID).maybeSingle());
     if (!active) return;
-    if (error) {
-      console.error('Could not reload PurpleWave room:', error.message);
-      setRoomReady(false);
-      setRoomStatus('Room connection failed');
+    diagnosticsRef.current?.record('together', 'room-check', { result: result.kind, attempt: retryAttempt });
+    if (result.kind === 'connected') {
+      retryAttempt = 0;
+      applyRoomState(result.row);
       return;
     }
-    if (!data) {
-      // A live Realtime subscription is not proof that the room row exists.
-      // Keep Together Mode closed until an authoritative row is observed.
-      setRoomReady(false);
-      setRoomStatus('Together room is not provisioned');
+    // A live Realtime subscription is not proof that the room row exists.
+    // Keep Together Mode closed until an authoritative row is observed.
+    setRoomReady(false);
+    if (result.kind === 'error') console.error('Could not reload PurpleWave room:', result.message);
+    const delay = nextRoomRetryDelay(result.kind, retryAttempt);
+    if (delay === null) {
+      setRoomStatus(result.kind === 'unprovisioned' ? ROOM_STATUS_TEXT.unprovisioned : ROOM_STATUS_TEXT.unavailable);
       return;
     }
-    applyRoomState(data);
+    setRoomStatus(result.kind === 'timeout' ? ROOM_STATUS_TEXT.timeout : ROOM_STATUS_TEXT.error);
+    retryAttempt += 1;
+    retryTimer = setTimeout(refreshRoomState, delay);
   };
 
   const applyRoomState = (row) => {
     diagnosticsRef.current?.record('together', 'room-state-received', { commandId: row?.command_id || null, sequence: Number(row?.command_seq ?? 0), commandType: row?.command_type || null, videoId: row?.current_video_id || null, isPlaying: Boolean(row?.is_playing), updatedAt: row?.updated_at || null });
     if (!row || !active || playbackMode !== 'together') return;
+    // Any authoritative row proves the room is reachable, including a duplicate of the row already
+    // applied. Setting this only after the sequence checks left a reconnect's refresh stuck on
+    // "Checking Together room..." until the next room command (#36).
+    setRoomStatus(ROOM_STATUS_TEXT.connected);
+    setRoomReady(true);
 
     // Ignore duplicate or out-of-order room events. The database assigns each
     // command an atomic sequence number, so older realtime deliveries cannot
@@ -255,26 +264,20 @@ useEffect(() => {
     }
     playbackIntentRef.current = Boolean(row.is_playing);
     setPlaying(Boolean(row.is_playing));
-    setRoomStatus('Together room connected');
-    setRoomReady(true);
   };
 
   const connectRoom = async () => {
-    const { data, error } = await supabase
-      .from('pw_room')
-      .select('*')
-      .eq('id', ROOM_ID)
-      .maybeSingle();
+    const initial = await checkRoom(supabase.from('pw_room').select('*').eq('id', ROOM_ID).maybeSingle());
 
     if (!active) return;
 
-    if (error) {
-      console.error('Could not load PurpleWave room:', error.message);
-      setRoomStatus('Room connection failed');
-      return;
+    if (initial.kind === 'error' || initial.kind === 'timeout') {
+      if (initial.kind === 'error') console.error('Could not load PurpleWave room:', initial.message);
+      setRoomStatus(initial.kind === 'timeout' ? ROOM_STATUS_TEXT.timeout : ROOM_STATUS_TEXT.error);
+      // Subscribe anyway; SUBSCRIBED triggers a bounded refresh that retries the lookup.
     }
 
-    if (data) applyRoomState(data);
+    if (initial.row) applyRoomState(initial.row);
 
     const channel = supabase
       .channel('purplewave-room-changes')
@@ -294,12 +297,16 @@ useEffect(() => {
           // Subscription success only confirms the channel, not that the room
           // exists or that we loaded its authoritative playback state.
           setRoomReady(false);
-          setRoomStatus('Checking Together room...');
+          setRoomStatus(ROOM_STATUS_TEXT.checking);
+          retryAttempt = 0;
           // Close the read-before-subscribe gap and recover state after reconnects.
           refreshRoomState();
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
           setRoomReady(false);
-          setRoomStatus('Room connection failed');
+          setRoomStatus(ROOM_STATUS_TEXT.error);
+        } else if (status === 'CLOSED' && active) {
+          setRoomReady(false);
+          setRoomStatus(ROOM_STATUS_TEXT.disconnected);
         }
       });
 
@@ -314,6 +321,7 @@ useEffect(() => {
 
   return () => {
     active = false;
+    clearTimeout(retryTimer);
     if (roomChannel) supabase.removeChannel(roomChannel);
   };
 }, [session?.user?.id, playbackMode]);
@@ -519,7 +527,12 @@ useEffect(() => {
   if (!playerReady || !player || !current?.id) return;
   if (playing) {
     player.playVideo?.();
-    if (player.getPlayerState?.() !== window.YT?.PlayerState?.PLAYING) setNeedsUserPlay(true);
+    // getPlayerState() is still UNSTARTED/BUFFERING right after playVideo(), so checking it immediately
+    // flagged every start as blocked. Ask for a tap only if PLAYING has not arrived after a grace period.
+    const confirmTimer = setTimeout(() => {
+      if (player.getPlayerState?.() !== window.YT?.PlayerState?.PLAYING) setNeedsUserPlay(true);
+    }, AUTOPLAY_CONFIRM_MS);
+    return () => clearTimeout(confirmTimer);
   } else {
     player.pauseVideo?.();
     setNeedsUserPlay(false);
@@ -780,6 +793,12 @@ useEffect(() => {
   }
   function togglePlay() {
     if (!current) return;
+    // Desired state is already "playing" but the browser blocked the start: this tap starts it.
+    if (getPlaybackDisplayState({ playing, needsUserPlay }).toggleAction === 'start') {
+      diagnosticsRef.current?.record('playback', 'play-pause-request', { videoId: current.id, nextPlaying: true, mode: playbackMode, awaitingTap: true });
+      startRemotePlayback();
+      return;
+    }
     diagnosticsRef.current?.record('playback', 'play-pause-request', { videoId: current.id, nextPlaying: !playing, mode: playbackMode });
     const nextPlaying = !playing;
     playbackIntentRef.current = nextPlaying;
@@ -934,7 +953,7 @@ useEffect(() => {
 
   const TrackRow = ({ track, index }) => (
     <div className={`track-row ${current?.id === track.id ? 'selected' : ''}`} key={track.id}>
-      <div className="track-index" onClick={() => playTrack(track)}>{current?.id === track.id && playing ? <span className="playing-bars">▮▮</span> : index + 1}</div>
+      <div className="track-index" onClick={() => playTrack(track)}>{current?.id === track.id && playbackDisplay.showPause ? <span className="playing-bars">▮▮</span> : index + 1}</div>
       <button className="track-art" onClick={() => playTrack(track)}><img src={track.thumbnail || thumb(track.id)} alt="" /></button>
       <button className="track-name" onClick={() => playTrack(track)}>
         <strong>{track.title}</strong><span>{track.artist}</span>
@@ -1033,7 +1052,7 @@ if (!session) {
 
       <div className={`player-bar ${playerExpanded ? 'expanded' : ''}`}>
         <div className="player-track" onClick={() => setPlayerExpanded(v => !v)}><img src={current ? thumb(current.id) : ''} alt=""/><div><strong>{current?.title || 'Choose a track'}</strong><span>{current?.artist || 'Your music is waiting'}</span></div><button className={`icon-button like-button ${liked.some(t => t.id === current?.id) ? 'liked' : ''}`} onClick={e => { e.stopPropagation(); current && toggleLike(current); }}><Heart size={18} fill={liked.some(t => t.id === current?.id) ? 'currentColor' : 'none'}/></button></div>
-        <div className="player-controls"><div className="control-buttons"><button className={`icon-button ${shuffle ? 'control-active' : ''}`} onClick={() => setShuffle(v => !v)}><Shuffle size={16}/></button><button className="icon-button" onClick={previousTrack}><SkipBack size={19} fill="currentColor"/></button><button className="play-button" onClick={togglePlay}>{playing ? <Pause size={19} fill="currentColor"/> : <Play size={19} fill="currentColor"/>}</button><button className="icon-button" onClick={nextTrack}><SkipForward size={19} fill="currentColor"/></button><button className={`icon-button ${repeat ? 'control-active' : ''}`} onClick={() => setRepeat(v => !v)}><Repeat size={16}/></button></div><div className="progress-line"><span>{formatTime(currentTime)}</span><input className="seek-slider" aria-label="Seek song" type="range" min="0" max={Math.max(1, trackDuration || parseDuration(current?.duration) || 1)} step="1" value={Math.min(currentTime, Math.max(1, trackDuration || parseDuration(current?.duration) || 1))} onChange={e => seekToPosition(e.target.value)} onPointerUp={e => publishSeekPosition(e.currentTarget.value)} /><span>{formatTime(trackDuration || parseDuration(current?.duration))}</span></div></div>
+        <div className="player-controls"><div className="control-buttons"><button className={`icon-button ${shuffle ? 'control-active' : ''}`} onClick={() => setShuffle(v => !v)}><Shuffle size={16}/></button><button className="icon-button" onClick={previousTrack}><SkipBack size={19} fill="currentColor"/></button><button className="play-button" onClick={togglePlay}>{playbackDisplay.showPause ? <Pause size={19} fill="currentColor"/> : <Play size={19} fill="currentColor"/>}</button><button className="icon-button" onClick={nextTrack}><SkipForward size={19} fill="currentColor"/></button><button className={`icon-button ${repeat ? 'control-active' : ''}`} onClick={() => setRepeat(v => !v)}><Repeat size={16}/></button></div><div className="progress-line"><span>{formatTime(currentTime)}</span><input className="seek-slider" aria-label="Seek song" type="range" min="0" max={Math.max(1, trackDuration || parseDuration(current?.duration) || 1)} step="1" value={Math.min(currentTime, Math.max(1, trackDuration || parseDuration(current?.duration) || 1))} onChange={e => seekToPosition(e.target.value)} onPointerUp={e => publishSeekPosition(e.currentTarget.value)} /><span>{formatTime(trackDuration || parseDuration(current?.duration))}</span></div></div>
         <div className="player-extras"><button className={`icon-button ${queueOpen ? 'control-active' : ''}`} onClick={() => setQueueOpen(v => !v)}><ListMusic size={19}/></button><button className="icon-button" onClick={() => setMuted(v => !v)}>{muted ? <VolumeX size={18}/> : <Volume2 size={18}/>}</button><input aria-label="Volume" type="range" min="0" max="100" value={muted ? 0 : volume} onChange={e => { setVolume(Number(e.target.value)); setMuted(false); }}/><span className="youtube-mark"><Youtube size={18}/></span></div>
       </div>
 
@@ -1043,7 +1062,7 @@ if (!session) {
         <img className="expanded-art" src={current ? thumb(current.id) : ''} alt=""/>
         <h2>{current?.title}</h2><p>{current?.artist}</p>
         <div className="expanded-progress"><span>{formatTime(currentTime)}</span><input className="seek-slider" aria-label="Seek song" type="range" min="0" max={Math.max(1, trackDuration || parseDuration(current?.duration) || 1)} step="1" value={Math.min(currentTime, Math.max(1, trackDuration || parseDuration(current?.duration) || 1))} onChange={e => seekToPosition(e.target.value)} onPointerUp={e => publishSeekPosition(e.currentTarget.value)}/><span>{formatTime(trackDuration || parseDuration(current?.duration))}</span></div>
-        <div className="expanded-controls"><button className={`icon-button ${shuffle ? 'control-active' : ''}`} onClick={() => setShuffle(v => !v)}><Shuffle/></button><button className="icon-button" onClick={previousTrack}><SkipBack/></button><button className="play-button" onClick={togglePlay}>{playing ? <Pause fill="currentColor"/> : <Play fill="currentColor"/>}</button><button className="icon-button" onClick={nextTrack}><SkipForward/></button><button className={`icon-button ${repeat ? 'control-active' : ''}`} onClick={() => setRepeat(v => !v)}><Repeat/></button></div>
+        <div className="expanded-controls"><button className={`icon-button ${shuffle ? 'control-active' : ''}`} onClick={() => setShuffle(v => !v)}><Shuffle/></button><button className="icon-button" onClick={previousTrack}><SkipBack/></button><button className="play-button" onClick={togglePlay}>{playbackDisplay.showPause ? <Pause fill="currentColor"/> : <Play fill="currentColor"/>}</button><button className="icon-button" onClick={nextTrack}><SkipForward/></button><button className={`icon-button ${repeat ? 'control-active' : ''}`} onClick={() => setRepeat(v => !v)}><Repeat/></button></div>
         <div className="expanded-volume"><Volume2 size={17}/><input aria-label="Volume" type="range" min="0" max="100" value={muted ? 0 : volume} onChange={e => { setVolume(Number(e.target.value)); setMuted(false); }}/></div>
         <p className="embed-note">Use the visible YouTube player panel to watch the video or keep it compact.</p>
       </div>}
