@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { execFile, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-const script = new URL('../scripts/smoke-check.sh', import.meta.url).pathname;
+// fileURLToPath, not URL.pathname: on Windows .pathname is "/C:/...", which bash cannot open.
+const script = fileURLToPath(new URL('../scripts/smoke-check.sh', import.meta.url));
 const shell = '<!doctype html><html><head><title>PurpleWave</title><script type="module" crossorigin src="/app/assets/index.js"></script></head><body><div id="root"></div></body></html>';
 const routes = {
   '/app/': [200, shell],
@@ -33,14 +35,16 @@ function run(...urls) {
 }
 
 const hasCurl = spawnSync('curl', ['--version']).status === 0;
+// Windows shells without Git Bash on PATH (plain PowerShell) cannot run the script at all.
+const hasBash = spawnSync('bash', ['--version']).status === 0;
 
-test('passes for a client-rendered shell whose bundle contains the sign-in form', { skip: !hasCurl }, withServer(async base => {
+test('passes for a client-rendered shell whose bundle contains the sign-in form', { skip: !hasCurl || !hasBash }, withServer(async base => {
   const { code, out } = await run(`${base}/app/`);
   assert.equal(code, 0, out);
   assert.match(out, /PASS: .*\/app\//);
 }));
 
-test('checks every URL and reports each failure accurately', { skip: !hasCurl }, withServer(async base => {
+test('checks every URL and reports each failure accurately', { skip: !hasCurl || !hasBash }, withServer(async base => {
   const { code, out } = await run(`${base}/missing/`, `${base}/no-title/`, `${base}/no-form/`, 'http://127.0.0.1:9/', `${base}/app/`);
   assert.equal(code, 1, out);
   assert.match(out, /HTTP 404 from .*\/missing\//);
@@ -52,7 +56,7 @@ test('checks every URL and reports each failure accurately', { skip: !hasCurl },
   assert.match(out, /5 smoke check failure\(s\)\./);
 }));
 
-test('requires at least one URL', () => {
+test('requires at least one URL', { skip: !hasBash }, () => {
   const result = spawnSync('bash', [script]);
   assert.equal(result.status, 2);
 });
