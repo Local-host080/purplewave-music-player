@@ -500,8 +500,10 @@ useEffect(() => {
   lastLoadedVideoRef.current = current.id;
   setPlayerError('');
   if (playing && typeof player.loadVideoById === 'function') {
+    // Leave needsUserPlay alone: the play/pause effect below re-runs for the new video and flags a
+    // blocked start only if PLAYING has not arrived after its grace period. Setting it here marked every
+    // next-track load as blocked and flashed Play in the bar until the iframe reported PLAYING.
     player.loadVideoById({ videoId: current.id, startSeconds });
-    setNeedsUserPlay(true);
   } else if (typeof player.cueVideoById === 'function') {
     player.cueVideoById({ videoId: current.id, startSeconds });
     setNeedsUserPlay(false);
