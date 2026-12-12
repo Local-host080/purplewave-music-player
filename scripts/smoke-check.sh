@@ -10,6 +10,9 @@
 # Every URL is checked even if an earlier one fails, and all failures are
 # reported before exiting non-zero.
 #
+# This is a static HTTP check only: it does not run a browser, execute the
+# bundle, render the page or sign in.
+#
 # Usage: scripts/smoke-check.sh URL [URL...]
 set -uo pipefail
 
@@ -33,7 +36,11 @@ for url in "$@"; do
   echo "Checking $url"
   html="$(mktemp)"
   status="$(fetch "$url" "$html")"
-  if [ "$status" != "200" ]; then
+  if [ "$status" = "000" ]; then
+    fail "No HTTP response from $url (connection failed or timed out)"
+    rm -f "$html"
+    continue
+  elif [ "$status" != "200" ]; then
     fail "HTTP $status from $url"
     rm -f "$html"
     continue
@@ -58,7 +65,11 @@ for url in "$@"; do
 
   bundle="$(mktemp)"
   status="$(fetch "$script_url" "$bundle")"
-  if [ "$status" != "200" ]; then
+  if [ "$status" = "000" ]; then
+    fail "No HTTP response from entry script $script_url (connection failed or timed out)"
+    rm -f "$bundle"
+    continue
+  elif [ "$status" != "200" ]; then
     fail "HTTP $status from entry script $script_url"
     rm -f "$bundle"
     continue

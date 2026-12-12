@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check public PurpleWave login pages
+      - name: Static HTTP check of deployed shells and bundles (no browser, no sign-in)
         shell: bash
         run: |
           bash scripts/smoke-check.sh \
