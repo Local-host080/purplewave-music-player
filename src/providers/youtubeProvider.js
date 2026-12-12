@@ -103,7 +103,12 @@ export function createYouTubeProvider({
       }
       throw new ProviderError('unavailable', 'YouTube search is temporarily unavailable. Please try again.');
     }
-    return (body?.items || []).map(normalizeYouTubeSearchItem).filter(Boolean);
+    // A 200 with an unreadable body or no items array is a broken response, not
+    // "no results": fail it so it is never cached. An empty items array is valid.
+    if (!body || typeof body !== 'object' || !Array.isArray(body.items)) {
+      throw new ProviderError('unavailable', 'YouTube search is temporarily unavailable. Please try again.');
+    }
+    return body.items.map(normalizeYouTubeSearchItem).filter(Boolean);
   }
 
   async function searchTracks(query) {

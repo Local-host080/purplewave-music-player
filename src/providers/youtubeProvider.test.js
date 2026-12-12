@@ -109,6 +109,50 @@ test('non-quota failures are not cached and do not trigger cooldown', async () =
   assert.equal(fetchImpl.calls.length, 4);
 });
 
+test('a 200 response with invalid JSON is unavailable and not cached', async () => {
+  const badJson = { ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token <'); } };
+  const fetchImpl = fakeFetch([badJson, jsonResponse(200, { items: [item('aaaaaaaaaaa')] })]);
+  const provider = createYouTubeProvider({ apiKey: 'k', fetchImpl });
+  await assert.rejects(provider.searchTracks('q'), { name: 'ProviderError', code: 'unavailable' });
+  assert.equal((await provider.searchTracks('q'))[0].id, 'aaaaaaaaaaa');
+  assert.equal(fetchImpl.calls.length, 2);
+});
+
+test('null or malformed 200 bodies are unavailable, not cached, and do not trigger cooldown', async () => {
+  const malformed = [null, 'oops', [], {}, { items: null }, { items: {} }, { items: 'x' }];
+  for (const body of malformed) {
+    const fetchImpl = fakeFetch([jsonResponse(200, body), jsonResponse(200, { items: [item('aaaaaaaaaaa')] })]);
+    const provider = createYouTubeProvider({ apiKey: 'k', fetchImpl });
+    await assert.rejects(provider.searchTracks('q'), { code: 'unavailable' }, `body: ${JSON.stringify(body)}`);
+    assert.equal((await provider.searchTracks('q')).length, 1, `body: ${JSON.stringify(body)}`);
+    assert.equal(fetchImpl.calls.length, 2);
+  }
+});
+
+test('a malformed in-flight response rejects every waiter and can be retried', async () => {
+  const fetchImpl = deferredFetch();
+  const provider = createYouTubeProvider({ apiKey: 'k', fetchImpl });
+  const first = provider.searchTracks('q');
+  const second = provider.searchTracks('Q');
+  await Promise.resolve();
+  fetchImpl.calls[0].resolve(jsonResponse(200, null));
+  await assert.rejects(first, { code: 'unavailable' });
+  await assert.rejects(second, { code: 'unavailable' });
+  const retry = provider.searchTracks('q');
+  await Promise.resolve();
+  assert.equal(fetchImpl.calls.length, 2);
+  fetchImpl.calls[1].resolve(jsonResponse(200, { items: [] }));
+  assert.deepEqual(await retry, []);
+});
+
+test('a valid empty items array is a successful, cached empty result', async () => {
+  const fetchImpl = fakeFetch([jsonResponse(200, { kind: 'youtube#searchListResponse', items: [] })]);
+  const provider = createYouTubeProvider({ apiKey: 'k', fetchImpl });
+  assert.deepEqual(await provider.searchTracks('nothing here'), []);
+  assert.deepEqual(await provider.searchTracks('nothing here'), []);
+  assert.equal(fetchImpl.calls.length, 1);
+});
+
 test('missing API key fails without a network request; blank query is a no-op', async () => {
   const fetchImpl = fakeFetch([jsonResponse(200, { items: [] })]);
   const provider = createYouTubeProvider({ apiKey: '', fetchImpl });
