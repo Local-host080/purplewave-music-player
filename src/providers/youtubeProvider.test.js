@@ -38,10 +38,7 @@ test('decodes HTML entities in YouTube titles', () => {
 
 test('normalises search items and rejects malformed ids', () => {
   const track = normalizeYouTubeSearchItem(item('dQw4w9WgXcQ', 'A &amp; B', 'Chan&#39;s'));
-  assert.deepEqual(
-    { id: track.id, title: track.title, artist: track.artist, thumbnail: track.thumbnail, provider: track.provider, playbackType: track.playbackType, sourceUrl: track.sourceUrl },
-    { id: 'dQw4w9WgXcQ', title: 'A & B', artist: "Chan's", thumbnail: 'https://img/dQw4w9WgXcQ', provider: 'youtube', playbackType: 'youtube-embed', sourceUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
-  );
+  assert.deepEqual(track, { id: 'dQw4w9WgXcQ', title: 'A & B', artist: "Chan's", duration: 'YouTube', thumbnail: 'https://img/dQw4w9WgXcQ' });
   assert.equal(normalizeYouTubeSearchItem(item('bad')), null);
   assert.equal(normalizeYouTubeSearchItem({ id: { channelId: 'x' }, snippet: {} }), null);
 });
@@ -82,14 +79,6 @@ test('cache is bounded and evicts least-recently-used queries', async () => {
   assert.equal(fetchImpl.calls.length, 4);
 });
 
-test('concurrent identical searches share one request', async () => {
-  const fetchImpl = fakeFetch([jsonResponse(200, { items: [item('aaaaaaaaaaa')] })]);
-  const provider = createYouTubeProvider({ apiKey: 'k', fetchImpl });
-  const [a, b] = await Promise.all([provider.searchTracks('same'), provider.searchTracks('SAME')]);
-  assert.equal(fetchImpl.calls.length, 1);
-  assert.equal(a, b);
-});
-
 test('quota exhaustion is reported clearly and blocks further requests during cooldown', async () => {
   let t = 0;
   const fetchImpl = fakeFetch([jsonResponse(403, quotaBody), jsonResponse(200, { items: [] })]);
@@ -97,11 +86,9 @@ test('quota exhaustion is reported clearly and blocks further requests during co
   await assert.rejects(provider.searchTracks('one'), { code: 'quota_exceeded' });
   await assert.rejects(provider.searchTracks('two'), { code: 'quota_exceeded' });
   assert.equal(fetchImpl.calls.length, 1);
-  assert.equal(provider.getProviderHealth().status, 'quota_exceeded');
   t = 5000;
   assert.deepEqual(await provider.searchTracks('two'), []);
   assert.equal(fetchImpl.calls.length, 2);
-  assert.equal(provider.getProviderHealth().status, 'ok');
 });
 
 test('cached results still work while quota is exhausted', async () => {
@@ -118,7 +105,6 @@ test('non-quota failures are not cached and do not trigger cooldown', async () =
   await assert.rejects(provider.searchTracks('q'), { code: 'unavailable' });
   await assert.rejects(provider.searchTracks('q'), { code: 'unavailable' });
   await assert.rejects(provider.searchTracks('q'), { code: 'unavailable' });
-  assert.equal(provider.getProviderHealth().status, 'degraded');
   assert.deepEqual(await provider.searchTracks('q'), []);
   assert.equal(fetchImpl.calls.length, 4);
 });
@@ -129,7 +115,6 @@ test('missing API key fails without a network request; blank query is a no-op', 
   await assert.rejects(provider.searchTracks('x'), { code: 'not_configured' });
   assert.deepEqual(await createYouTubeProvider({ apiKey: 'k', fetchImpl }).searchTracks('   '), []);
   assert.equal(fetchImpl.calls.length, 0);
-  assert.equal(provider.getProviderHealth().status, 'not_configured');
 });
 
 test('request uses the existing search parameters', async () => {

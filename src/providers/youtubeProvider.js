@@ -1,14 +1,8 @@
-// YouTube Data API v3 search provider.
-//
-// First adapter behind the PurpleWave provider interface. It only performs
-// metadata search; playback stays on the official YouTube embedded player.
-// Tracks keep the fields the app already uses (id, title, artist, duration,
-// thumbnail) and add provider metadata so other providers can be normalised
-// into the same shape later.
+// YouTube Data API v3 search. Metadata only; playback stays on the official
+// YouTube embedded player.
 //
 // Quota protection (default quota allows ~100 search.list calls/day):
 //   - identical searches are served from an in-memory cache (TTL + size cap);
-//   - concurrent identical searches share one request;
 //   - after a quota error, further searches fail fast for a cooldown period
 //     instead of spending more requests.
 
@@ -53,14 +47,8 @@ export function normalizeYouTubeSearchItem(item) {
     id: videoId,
     title: decodeHtmlEntities(snippet.title),
     artist: decodeHtmlEntities(snippet.channelTitle),
-    album: '',
     duration: 'YouTube',
     thumbnail: thumbs.high?.url || thumbs.medium?.url || thumbs.default?.url || '',
-    provider: YOUTUBE_PROVIDER_ID,
-    providerTrackId: videoId,
-    playbackType: 'youtube-embed',
-    availability: 'available',
-    sourceUrl: `https://www.youtube.com/watch?v=${videoId}`,
   };
 }
 
@@ -79,9 +67,7 @@ export function createYouTubeProvider({
   maxResults = 12,
 } = {}) {
   const cache = new Map(); // normalised query -> { tracks, expiresAt }
-  const inFlight = new Map(); // normalised query -> Promise<tracks>
   let quotaBlockedUntil = 0;
-  let lastError = null;
 
   function readCache(key) {
     const hit = cache.get(key);
@@ -127,27 +113,10 @@ export function createYouTubeProvider({
     if (quotaBlockedUntil > now()) {
       throw new ProviderError('quota_exceeded', 'YouTube search has reached its daily limit. Try again later — saved songs and your queue still work.');
     }
-    if (inFlight.has(key)) return inFlight.get(key);
-    const pending = request(term)
-      .then(tracks => { writeCache(key, tracks); lastError = null; return tracks; })
-      .catch(err => { lastError = err.code || 'unavailable'; throw err; })
-      .finally(() => inFlight.delete(key));
-    inFlight.set(key, pending);
-    return pending;
+    const tracks = await request(term);
+    writeCache(key, tracks);
+    return tracks;
   }
 
-  function getProviderHealth() {
-    if (!apiKey) return { provider: YOUTUBE_PROVIDER_ID, status: 'not_configured' };
-    if (quotaBlockedUntil > now()) return { provider: YOUTUBE_PROVIDER_ID, status: 'quota_exceeded', retryAfter: quotaBlockedUntil };
-    return { provider: YOUTUBE_PROVIDER_ID, status: lastError ? 'degraded' : 'ok' };
-  }
-
-  return {
-    id: YOUTUBE_PROVIDER_ID,
-    searchTracks,
-    getProviderHealth,
-    // YouTube tracks play through the official embed; no stream URL is resolved.
-    getPlayableSource: trackId => ({ type: 'youtube-embed', videoId: trackId }),
-    getArtwork: trackId => `https://i.ytimg.com/vi/${encodeURIComponent(trackId)}/hqdefault.jpg`,
-  };
+  return { searchTracks };
 }
