@@ -9,6 +9,11 @@
 - Before starting implementation, inspect the relevant code and state a short plan.
 - Keep implementation, review, and release as separate steps. A successful build or AI review is not permission to merge or deploy.
 
+## Project commands and invariants
+- Commands: `npm ci`, `npm test` (node --test + vitest), `npm run build`. GitHub Pages build: `GITHUB_ACTIONS=true npm run build` (changes the base path to `/purplewave-music-player/`).
+- Invariants: exactly two authorised Together Mode accounts; private room `purplewave-private`; room writes only via `pw_publish_room_command`; Personal Mode never publishes room commands; YouTube playback only through the official IFrame/embed player; $0 infrastructure and services.
+- Owner-approved autonomy: work through the backlog without waiting for per-task instructions, but stop and ask before anything under "Safety boundaries" or anything irreversible.
+
 ## Safety boundaries
 - Do not change production Supabase schema, RLS policies, functions/RPCs, Auth settings, or production data without explicit approval.
 - Do not change Vercel project settings, environment variables, domains, production deployments, GitHub secrets, Pages settings, or repository security settings without explicit approval.
