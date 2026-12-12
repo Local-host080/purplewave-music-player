@@ -3,6 +3,8 @@
 //
 // Quota protection (default quota allows ~100 search.list calls/day):
 //   - identical searches are served from an in-memory cache (TTL + size cap);
+//   - concurrent identical searches share one in-flight request; the entry is
+//     removed when that request settles, so a failed search can be retried;
 //   - after a quota error, further searches fail fast for a cooldown period
 //     instead of spending more requests.
 
@@ -67,6 +69,7 @@ export function createYouTubeProvider({
   maxResults = 12,
 } = {}) {
   const cache = new Map(); // normalised query -> { tracks, expiresAt }
+  const inFlight = new Map(); // normalised query -> pending search promise
   let quotaBlockedUntil = 0;
 
   function readCache(key) {
@@ -113,9 +116,13 @@ export function createYouTubeProvider({
     if (quotaBlockedUntil > now()) {
       throw new ProviderError('quota_exceeded', 'YouTube search has reached its daily limit. Try again later — saved songs and your queue still work.');
     }
-    const tracks = await request(term);
-    writeCache(key, tracks);
-    return tracks;
+    const pending = inFlight.get(key);
+    if (pending) return pending;
+    const search = request(term)
+      .then(tracks => { writeCache(key, tracks); return tracks; })
+      .finally(() => inFlight.delete(key));
+    inFlight.set(key, search);
+    return search;
   }
 
   return { searchTracks };

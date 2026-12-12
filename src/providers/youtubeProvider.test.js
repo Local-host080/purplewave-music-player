@@ -126,3 +126,67 @@ test('request uses the existing search parameters', async () => {
   assert.equal(url.searchParams.get('videoCategoryId'), '10');
   assert.equal(url.searchParams.get('maxResults'), '12');
 });
+
+function deferredFetch() {
+  const calls = [];
+  const fn = url => new Promise((resolve, reject) => calls.push({ url, resolve, reject }));
+  fn.calls = calls;
+  return fn;
+}
+
+test('concurrent identical searches share one in-flight request', async () => {
+  const fetchImpl = deferredFetch();
+  const provider = createYouTubeProvider({ apiKey: 'k', fetchImpl });
+  const first = provider.searchTracks('Lo-Fi Beats');
+  const second = provider.searchTracks('  lo-fi   BEATS ');
+  await Promise.resolve();
+  assert.equal(fetchImpl.calls.length, 1);
+  fetchImpl.calls[0].resolve(jsonResponse(200, { items: [item('aaaaaaaaaaa')] }));
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a.length, 1);
+  assert.deepEqual(b, a);
+  assert.deepEqual(await provider.searchTracks('lo-fi beats'), a);
+  assert.equal(fetchImpl.calls.length, 1);
+});
+
+test('concurrent different searches make independent requests', async () => {
+  const fetchImpl = deferredFetch();
+  const provider = createYouTubeProvider({ apiKey: 'k', fetchImpl });
+  const one = provider.searchTracks('one');
+  const two = provider.searchTracks('two');
+  await Promise.resolve();
+  assert.equal(fetchImpl.calls.length, 2);
+  fetchImpl.calls[1].resolve(jsonResponse(200, { items: [item('bbbbbbbbbbb')] }));
+  fetchImpl.calls[0].reject(new Error('offline'));
+  assert.equal((await two)[0].id, 'bbbbbbbbbbb');
+  await assert.rejects(one, { code: 'unavailable' });
+});
+
+test('a failed in-flight search rejects every waiter and can be retried', async () => {
+  const fetchImpl = deferredFetch();
+  const provider = createYouTubeProvider({ apiKey: 'k', fetchImpl });
+  const first = provider.searchTracks('retry me');
+  const second = provider.searchTracks('Retry Me');
+  await Promise.resolve();
+  fetchImpl.calls[0].resolve(jsonResponse(500, {}));
+  await assert.rejects(first, { code: 'unavailable' });
+  await assert.rejects(second, { code: 'unavailable' });
+  const retry = provider.searchTracks('retry me');
+  await Promise.resolve();
+  assert.equal(fetchImpl.calls.length, 2);
+  fetchImpl.calls[1].resolve(jsonResponse(200, { items: [item('ccccccccccc')] }));
+  assert.equal((await retry)[0].id, 'ccccccccccc');
+});
+
+test('a quota error on a shared in-flight search starts the cooldown for all waiters', async () => {
+  const fetchImpl = deferredFetch();
+  const provider = createYouTubeProvider({ apiKey: 'k', fetchImpl, now: () => 0 });
+  const first = provider.searchTracks('q');
+  const second = provider.searchTracks('Q');
+  await Promise.resolve();
+  fetchImpl.calls[0].resolve(jsonResponse(403, quotaBody));
+  await assert.rejects(first, { code: 'quota_exceeded' });
+  await assert.rejects(second, { code: 'quota_exceeded' });
+  await assert.rejects(provider.searchTracks('q'), { code: 'quota_exceeded' });
+  assert.equal(fetchImpl.calls.length, 1);
+});
