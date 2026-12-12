@@ -15,3 +15,21 @@ export function resolveYoutubePlaybackEvent({ state, playingState, activeVideoId
   }
   return 'ignore';
 }
+
+/**
+ * What the playback UI shows. `playing` is the desired state (local intent or the Together room's
+ * is_playing); `needsUserPlay` means the iframe has not confirmed playback because the browser wants
+ * a tap. Until it is confirmed, every control shows Play, so the bar never shows Pause while the dock
+ * asks for a tap (#36), and the bar's Play button performs the same start as the dock's button.
+ */
+export function getPlaybackDisplayState({ playing, needsUserPlay }) {
+  const awaitingTap = Boolean(playing && needsUserPlay);
+  return {
+    showPause: Boolean(playing) && !awaitingTap,
+    showTapToStart: awaitingTap,
+    toggleAction: awaitingTap ? 'start' : playing ? 'pause' : 'play',
+  };
+}
+
+// playVideo() is asynchronous; check for a blocked start only after the iframe has had time to report PLAYING.
+export const AUTOPLAY_CONFIRM_MS = 1500;
