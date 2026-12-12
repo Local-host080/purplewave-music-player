@@ -298,3 +298,66 @@ describe('YoutubeDock pointer lifecycle', () => {
     }
   });
 });
+
+// Regression coverage for D1 (#36): on phones the rendered playback bar is 100px tall, not the
+// 76px the clamp used to assume, so the dock covered Play/Next outside Home.
+describe('YoutubeDock phone playback bar clearance', () => {
+  let barHeight;
+  beforeEach(() => {
+    barHeight = 100;
+    const base = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.dataset?.testid !== 'playback-bar') return base.call(this);
+      const top = window.innerHeight - barHeight;
+      return { left: 0, top, width: window.innerWidth, height: barHeight, right: window.innerWidth, bottom: window.innerHeight, x: 0, y: top, toJSON() {} };
+    };
+  });
+
+  const phones = [[375, 812], [390, 844]];
+  const views = ['Explore', 'Search', 'Library', 'Liked Songs'];
+  const cases = phones.flatMap(([width, height]) => views.map(view => [width, height, view]));
+
+  it.each(cases)('at %ix%i on %s keeps the dock 20px above the rendered playback bar', async (width, height, view) => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
+    render(<Harness view={view} />);
+    const shell = document.querySelector('.app-shell');
+    const panel = screen.getByLabelText('YouTube player');
+    const bar = () => screen.getByTestId('playback-bar').getBoundingClientRect();
+
+    // The default (not user-placed) phone position is driven by this variable in styles.css.
+    expect(shell.style.getPropertyValue('--pw-dock-bar-clearance')).toBe('120px');
+
+    beginAndMove({ startX: 250, startY: 160, endX: width + 200, endY: height + 200 });
+    pointer(window, 'pointerup', { clientX: width + 200, clientY: height + 200 });
+    await waitFor(() => expect(readDock().top).toBe(height - 190 - 120));
+    expect(intersects(panel.getBoundingClientRect(), bar())).toBe(false);
+    expect(bar().top - panel.getBoundingClientRect().bottom).toBe(20);
+
+    // A taller bar (for example a wrapped title) is re-measured on resize and still cleared.
+    barHeight = 130;
+    fireEvent(window, new Event('resize'));
+    await waitFor(() => expect(shell.style.getPropertyValue('--pw-dock-bar-clearance')).toBe('150px'));
+    await waitFor(() => expect(readDock().top).toBe(height - 190 - 150));
+    expect(intersects(panel.getBoundingClientRect(), bar())).toBe(false);
+  });
+
+  it('preserves a user-selected phone position that already clears the playback bar', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 812 });
+    render(<Harness view="Explore" initial={{ left: 40, top: 300, hidden: false, side: 'right' }} />);
+    fireEvent(window, new Event('resize'));
+    fireEvent(window, new Event('orientationchange'));
+    expect(readDock()).toMatchObject({ left: 40, top: 300, hidden: false });
+    expect(JSON.parse(localStorage.getItem('pw-youtube-dock-v1'))).toMatchObject({ left: 40, top: 300 });
+  });
+
+  it('keeps the desktop clearance at the rendered 88px bar plus 20px', async () => {
+    barHeight = 88;
+    render(<Harness view="Explore" />);
+    expect(document.querySelector('.app-shell').style.getPropertyValue('--pw-dock-bar-clearance')).toBe('108px');
+    beginAndMove({ startX: 250, startY: 160, endX: 1000, endY: 900 });
+    pointer(window, 'pointerup', { clientX: 1000, clientY: 900 });
+    await waitFor(() => expect(readDock()).toMatchObject({ left: 540, top: 402 }));
+  });
+});

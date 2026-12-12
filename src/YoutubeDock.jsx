@@ -8,6 +8,14 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
   const layoutStateRef = useRef({ mode, activeView, playerExpanded });
   layoutStateRef.current = { mode, activeView, playerExpanded };
 
+  // Space kept between the dock and the bottom playback bar, measured from the rendered bar so a
+  // taller phone bar (or one that changes height) is always cleared, plus the bottom safe-area inset.
+  const playbackBarClearance = (shell, safeBottom) => {
+    const bar = shell?.querySelector('.player-bar')?.getBoundingClientRect();
+    const barHeight = bar?.height > 0 ? Math.max(0, innerHeight - bar.top) : (innerWidth <= 760 ? 100 : 88);
+    return barHeight + 20 + safeBottom;
+  };
+
   const clamp = (left, top) => {
     const panel = panelRef.current;
     const width = panel?.offsetWidth || (layoutStateRef.current.mode === 'watch' ? 394 : 252);
@@ -19,8 +27,8 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     const minLeft = 8 + inset('--pw-safe-left');
     let minTop = 8 + inset('--pw-safe-top');
     const maxLeft = Math.max(minLeft, innerWidth - width - 8 - inset('--pw-safe-right'));
-    const playbackBarClearance = (innerWidth <= 760 ? 76 : 88) + 20 + inset('--pw-safe-bottom');
-    let maxTop = Math.max(minTop, innerHeight - height - playbackBarClearance);
+    const barClearance = playbackBarClearance(shell, inset('--pw-safe-bottom'));
+    let maxTop = Math.max(minTop, innerHeight - height - barClearance);
     if (shell?.dataset.view === 'Home' && shell.dataset.playerExpanded !== 'true') {
       const headerBottom = topbar?.getBoundingClientRect().bottom || topbar?.offsetHeight || 105;
       const zoneHeight = parseFloat(shell.style.getPropertyValue('--pw-home-dock-zone')) || (layoutStateRef.current.mode === 'watch' ? 270 : 178);
@@ -29,7 +37,7 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     } else if (shell?.dataset.playerExpanded === 'true') {
       const reserved = parseFloat(shell.style.getPropertyValue('--pw-expanded-dock-reserve')) || 320;
       minTop = Math.max(minTop, innerHeight - reserved);
-      maxTop = Math.max(minTop, innerHeight - height - playbackBarClearance);
+      maxTop = Math.max(minTop, innerHeight - height - barClearance);
     }
     return { left: Math.max(minLeft, Math.min(maxLeft, left)), top: Math.max(minTop, Math.min(maxTop, top)) };
   };
@@ -46,6 +54,8 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     shell.style.setProperty('--pw-home-dock-top', `${headerBottom + safeTop + 8}px`);
     shell.style.setProperty('--pw-home-dock-zone', `${layoutStateRef.current.mode === 'watch' ? watchZone : compactZone}px`);
     shell.style.setProperty('--pw-expanded-dock-reserve', `${innerWidth <= 760 ? 300 : 310}px`);
+    const safeBottom = Math.max(0, parseFloat(css.getPropertyValue('--pw-safe-bottom')) || 0);
+    shell.style.setProperty('--pw-dock-bar-clearance', `${playbackBarClearance(shell, safeBottom)}px`);
   };
 
   const handleKeyDown = event => {
@@ -197,6 +207,8 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     if (observer && panelRef.current) observer.observe(panelRef.current);
     const topbar = panelRef.current?.closest('.app-shell')?.querySelector('.topbar');
     if (observer && topbar) observer.observe(topbar);
+    const playbackBar = panelRef.current?.closest('.app-shell')?.querySelector('.player-bar');
+    if (observer && playbackBar) observer.observe(playbackBar);
     return () => {
       window.removeEventListener('resize', reclamp);
       window.removeEventListener('orientationchange', reclamp);

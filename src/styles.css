@@ -849,7 +849,8 @@
   .youtube-player-panel {
     right: 12px !important;
     left: auto !important;
-    bottom: calc(12px + env(safe-area-inset-bottom)) !important;
+    /* Clear the rendered playback bar (measured by YoutubeDock) so Play/Next stay reachable. */
+    bottom: var(--pw-dock-bar-clearance, calc(120px + env(safe-area-inset-bottom))) !important;
     width: min(154px, 39vw) !important;
     max-width: 154px !important;
     padding: 6px !important;
