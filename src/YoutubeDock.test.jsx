@@ -69,7 +69,8 @@ beforeEach(() => {
     if (this.classList?.contains('content-scroll')) {
       const header = window.innerWidth <= 760 ? 142 : 105;
       const zone = parseFloat(shell?.style.getPropertyValue('--pw-home-dock-zone')) || 202;
-      return rect(0, header + zone + 16, window.innerWidth, window.innerHeight);
+      const home = shell?.dataset.view === 'Home' && shell.dataset.playerExpanded !== 'true';
+      return rect(0, header + (home ? zone + 16 : 0), window.innerWidth, window.innerHeight);
     }
     if (this.dataset?.testid === 'home-hero' || this.dataset?.testid === 'home-cards') {
       const content = shell?.querySelector('.content-scroll')?.getBoundingClientRect();
@@ -380,6 +381,27 @@ describe('YoutubeDock phone playback bar clearance', () => {
     expect(document.querySelector('.app-shell').style.getPropertyValue('--pw-dock-bar-clearance')).toBe('120px');
   });
 
+  it('keeps Now Playing controls clear of the dock on short phones, tablets and playback errors', async () => {
+    // jsdom does not apply this stylesheet, so guard the rules (#36). Browser geometry is in the PR.
+    const css = (await import('node:fs')).readFileSync('src/styles.css', 'utf8');
+    const block = (selector, from = 0) => css.slice(css.indexOf(`${selector} {`, from)).split('}')[0];
+    const portrait = css.indexOf('@media (max-width: 760px) and (orientation: portrait) {');
+    expect(portrait).toBeGreaterThan(-1);
+    // Short portrait phones: artwork height may shrink so the controls stay above the dock reserve.
+    const art = block('.app-shell[data-player-expanded="true"] .mobile-player-overlay .expanded-art', portrait);
+    expect(art).toContain('flex: 0 1 auto !important');
+    expect(art).toContain('height: min(58vw, 245px) !important');
+    expect(art).toContain('aspect-ratio: 1 / 1 !important');
+    // Tablets/1024px: the volume row is centred like the controls instead of sliding under the dock.
+    expect(css).toMatch(/@media \(min-width: 761px\) and \(max-width: 1100px\) \{\s*\.app-shell\[data-player-expanded="true"\] \.mobile-player-overlay \.expanded-volume \{ align-self: center !important; \}/);
+    // Playback errors scroll inside the dock; the panel itself must not clip its outside drag handle.
+    const message = block('.app-shell[data-player-expanded="true"] .youtube-player-panel .youtube-player-message');
+    expect(message).toContain('min-height: 0');
+    expect(message).toContain('overflow-y: auto');
+    const panel = css.split('.app-shell[data-player-expanded="true"] .youtube-player-panel {')[1].split('}')[0];
+    expect(panel).not.toMatch(/overflow/);
+  });
+
   it('keeps the desktop clearance at the rendered 88px bar plus 20px', async () => {
     barHeight = 88;
     render(<Harness view="Explore" />);
@@ -387,5 +409,91 @@ describe('YoutubeDock phone playback bar clearance', () => {
     beginAndMove({ startX: 250, startY: 160, endX: 1000, endY: 900 });
     pointer(window, 'pointerup', { clientX: 1000, clientY: 900 });
     await waitFor(() => expect(readDock()).toMatchObject({ left: 540, top: 402 }));
+  });
+});
+
+// jsdom: geometry comes from the mocked layout above, not from the stylesheet. Rendered geometry and
+// hit-testing in Chromium are covered separately (see the PR's browser report).
+describe('YoutubeDock protected regions (#36)', () => {
+  const setViewport = (width, height) => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
+  };
+  const shellOf = () => document.querySelector('.app-shell');
+  const panelRect = () => document.querySelector('.youtube-player-panel').getBoundingClientRect();
+  const stack = [[375, 667], [375, 812], [390, 844], [768, 1024], [820, 1180], [1024, 768], [1180, 820], [1280, 800]];
+  const side = [[667, 375], [812, 375]];
+
+  for (const [width, height] of stack) for (const mode of ['compact', 'watch']) {
+    it(`keeps the header, search box and playback bar clear on Search at ${width}×${height} (${mode})`, async () => {
+      setViewport(width, height);
+      render(<Harness view="Search" initialMode={mode} />);
+      beginAndMove({ startX: 250, startY: 160, endX: 250, endY: -400 });
+      pointer(window, 'pointerup', { clientX: 250, clientY: -400 });
+      const header = document.querySelector('.topbar').getBoundingClientRect();
+      const bar = screen.getByTestId('playback-bar').getBoundingClientRect();
+      await waitFor(() => expect(readDock().top).toBeGreaterThanOrEqual(header.bottom));
+      expect(shellOf().dataset.dockLayout).toBe('stack');
+      expect(intersects(panelRect(), header)).toBe(false);
+      expect(intersects(panelRect(), bar)).toBe(false);
+      // The page is padded by everything from the dock's top edge down, so rows under it can scroll clear.
+      await waitFor(() => expect(shellOf().style.getPropertyValue('--pw-dock-scroll-reserve')).toBe(`${Math.ceil(height - readDock().top) + 8}px`));
+    });
+  }
+
+  it('starts the Home dock zone below an open settings panel instead of over it', async () => {
+    setViewport(390, 844);
+    const settings = document.createElement('section');
+    settings.className = 'pw-settings-panel';
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this === settings) return { left: 0, top: 142, right: 390, bottom: 452, width: 390, height: 310, x: 0, y: 142 };
+      return original.call(this);
+    };
+    render(<Harness view="Home" />);
+    document.querySelector('.main-area').prepend(settings);
+    fireEvent(window, new Event('resize'));
+    await waitFor(() => expect(shellOf().style.getPropertyValue('--pw-home-dock-top')).toBe('460px'));
+    HTMLElement.prototype.getBoundingClientRect = original;
+  });
+
+  for (const [width, height] of side) for (const expanded of [false, true]) for (const mode of ['compact', 'watch']) {
+    it(`gives the dock its own column at ${width}×${height} landscape (${expanded ? 'Now Playing' : 'Search'}, ${mode})`, async () => {
+      setViewport(width, height);
+      render(<Harness view="Search" expanded={expanded} initialMode={mode} />);
+      await waitFor(() => expect(readDock().left).not.toBeNull());
+      const panel = document.querySelector('.youtube-player-panel');
+      expect(shellOf().dataset.dockLayout).toBe('side');
+      expect(readDock().left).toBe(width - panel.offsetWidth - 8);
+      expect(shellOf().style.getPropertyValue('--pw-dock-side-reserve')).toBe(`${panel.offsetWidth + 16}px`);
+      expect(intersects(panelRect(), screen.getByTestId('playback-bar').getBoundingClientRect())).toBe(false);
+      // Vertical drag stays free inside the column; a drag toward the content snaps back to the column.
+      beginAndMove({ startX: width - 100, startY: 100, endX: 20, endY: 60 });
+      pointer(window, 'pointerup', { clientX: 20, clientY: 60 });
+      await waitFor(() => expect(readDock().left).toBe(width - panel.offsetWidth - 8));
+      expect(readDock().hidden).toBe(false);
+    });
+  }
+
+  it('keeps swipe-away to the right edge working in the landscape column', async () => {
+    setViewport(667, 375);
+    render(<Harness view="Search" />);
+    await waitFor(() => expect(readDock().left).not.toBeNull());
+    beginAndMove({ startX: 500, startY: 100, endX: 660, endY: 105 });
+    pointer(window, 'pointerup', { clientX: 660, clientY: 105 });
+    await waitFor(() => expect(readDock()).toMatchObject({ hidden: true, side: 'right' }));
+    expect(shellOf().style.getPropertyValue('--pw-dock-side-reserve')).toBe('0px');
+  });
+
+  it('keeps the same YouTube iframe host node across rotation, mode and view changes', async () => {
+    setViewport(390, 844);
+    const { rerender } = render(<Harness view="Search" />);
+    const host = document.getElementById('purplewave-youtube-player');
+    setViewport(844, 390);
+    fireEvent(window, new Event('orientationchange'));
+    fireEvent.click(screen.getByRole('button', { name: 'Watch video' }));
+    rerender(<Harness view="Search" expanded />);
+    await waitFor(() => expect(shellOf().dataset.dockLayout).toBe('side'));
+    expect(document.getElementById('purplewave-youtube-player')).toBe(host);
   });
 });
