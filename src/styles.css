@@ -1557,7 +1557,7 @@ footer { color: #82768f; padding-bottom: 22px; }
   .top-greeting strong { font-size: 15px; }
   .top-greeting span { font-size: 8px; letter-spacing: 1.15px; }
   .search-box { border-radius: 12px; }
-  .content-scroll { padding: 17px 14px 110px; }
+  .content-scroll { padding: 17px 14px 28px; } /* keep main's 28px; .app-shell already reserves the player bar */
   .hero-card {
     min-height: 360px;
     padding: 25px 22px;
@@ -1606,14 +1606,16 @@ footer { color: #82768f; padding-bottom: 22px; }
     display: grid !important;
     grid-template-columns: minmax(320px, min(38vw, 460px)) minmax(340px, min(38vw, 500px)) !important;
     grid-template-rows: auto auto auto auto auto auto !important;
-    align-content: center !important;
+    align-content: start !important;
+    align-content: safe center !important;
     justify-content: center !important;
     align-items: center !important;
     justify-items: stretch !important;
     column-gap: clamp(44px, 7vw, 112px) !important;
     row-gap: clamp(12px, 2vh, 22px) !important;
     padding: 58px clamp(40px, 7vw, 110px) 76px !important;
-    overflow: hidden !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
   }
   .mobile-player-overlay > .eyebrow {
     grid-column: 1 / -1 !important;
@@ -1708,7 +1710,8 @@ footer { color: #82768f; padding-bottom: 22px; }
     z-index: 35 !important;
     flex-direction: column !important;
     align-items: center !important;
-    justify-content: center !important;
+    justify-content: flex-start !important;
+    justify-content: safe center !important;
     gap: 13px !important;
     padding: 76px 34px 58px !important;
     overflow-y: auto !important;
