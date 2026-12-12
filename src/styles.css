@@ -1377,3 +1377,42 @@
   color: #1b1326;
   box-shadow: inset 0 0 0 1px rgba(255,255,255,.12);
 }
+
+/* Protected regions for the floating dock (#36).
+   Stack layout (portrait phones, tablets, desktop): on scrolling views the page is padded by the dock's
+   footprint, so every row and control can be scrolled clear of it; YoutubeDock keeps the header,
+   search box and settings panel clear at rest.
+   Side layout (landscape phones): the dock gets a right-hand column and the page and Now Playing
+   overlay are padded away from it, because there is no vertical room to stack it. */
+.app-shell[data-dock-layout="stack"]:not([data-view="Home"]):not([data-player-expanded="true"]) {
+  padding-bottom: max(100px, var(--pw-dock-scroll-reserve, 0px)) !important;
+}
+.app-shell[data-dock-layout="side"] .main-area {
+  padding-right: var(--pw-dock-side-reserve, 0px) !important;
+}
+.app-shell[data-dock-layout="side"][data-view="Home"]:not([data-player-expanded="true"]) .content-scroll {
+  padding-top: 18px !important;
+}
+.app-shell[data-dock-layout="side"][data-player-expanded="true"] .mobile-player-overlay {
+  padding-right: calc(var(--pw-dock-side-reserve, 0px) + 12px) !important;
+  padding-bottom: calc(var(--pw-dock-bar-clearance, 96px) + 8px) !important;
+}
+/* Keep the Watch column narrow enough that the remaining page (beside the sidebar on wider phones) fits. */
+.app-shell[data-dock-layout="side"]:not([data-player-expanded="true"]) .youtube-player-panel.watch {
+  width: min(260px, 36vw) !important;
+  max-width: min(260px, 36vw) !important;
+}
+.app-shell[data-dock-layout="side"] .youtube-player-panel[style*="--pw-dock-left"]:not(.is-dragging):not(.dock-hidden) {
+  left: var(--pw-dock-left) !important;
+  top: var(--pw-dock-top) !important;
+  right: auto !important;
+  bottom: auto !important;
+}
+/* Tablet and landscape-phone widths (761–1100px): the one-line header (greeting, 390px search, status,
+   avatar, Sign Out, Settings) is wider than the main area, which made mobile browsers lay the page out
+   ~1003px wide and put the dock and Settings button off-screen. Let the header wrap instead. */
+@media (min-width: 761px) and (max-width: 1100px) {
+  .topbar { flex-wrap: wrap; height: auto; min-height: 105px; row-gap: 10px; }
+  .top-greeting { min-width: 0; }
+  .search-box { flex: 1 1 260px; width: auto; }
+}
