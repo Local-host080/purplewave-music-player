@@ -3,6 +3,7 @@ import { supabase } from './supabaseClient';
 import { isAllowedRoomUser } from './roomAuthorization.js';
 import { resolveYoutubePlaybackEvent } from './youtubePlaybackEvents.js';
 import { claimRoomEndedEvent } from './togetherMode.js';
+import { createYouTubeProvider } from './providers/youtubeProvider.js';
 import YoutubeDock from './YoutubeDock.jsx';
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
@@ -95,6 +96,7 @@ const [loginError, setLoginError] = useState('');
   const handleTrackEndedRef = useRef(null);
   const apiKey = import.meta.env.VITE_YOUTUBE_API_KEY;
   const searchRequestRef = useRef(0);
+  const youtubeProvider = useMemo(() => createYouTubeProvider({ apiKey }), [apiKey]);
 
 
 useEffect(() => {
@@ -811,27 +813,13 @@ useEffect(() => {
     setError('');
     setHasSearched(true);
     const requestId = ++searchRequestRef.current;
-    if (!apiKey) {
-      setSearching(false);
-      setResults([]);
-      setError('YouTube search is not configured in this deployment.');
-      return;
-    }
     setSearching(true);
     try {
-      const url = new URL('https://www.googleapis.com/youtube/v3/search');
-      url.search = new URLSearchParams({ part: 'snippet', q: term, type: 'video', videoCategoryId: '10', maxResults: '12', key: apiKey }).toString();
-      const res = await fetch(url);
-      const data = await res.json();
-      if (!res.ok) throw new Error('YouTube search is temporarily unavailable. Please try again.');
-      const matches = (data.items || []).filter(item => item.id?.videoId && item.snippet).map(item => ({
-        id: item.id.videoId, title: item.snippet.title, artist: item.snippet.channelTitle,
-        duration: 'YouTube', thumbnail: item.snippet.thumbnails?.high?.url
-      }));
+      const matches = await youtubeProvider.searchTracks(term);
       if (requestId === searchRequestRef.current) setResults(matches);
-    } catch {
+    } catch (err) {
       if (requestId === searchRequestRef.current) {
-        setError('Could not search YouTube. Please try again.');
+        setError(err?.provider ? err.message : 'Could not search YouTube. Please try again.');
         setResults([]);
       }
     } finally {
