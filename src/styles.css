@@ -1264,18 +1264,19 @@
   }
 }
 
-/* Keep the dock below Now Playing controls and above the playback bar. */
+/* Keep the dock below Now Playing controls and above the playback bar. The bar clearance is
+   measured by YoutubeDock; max-heights subtract it so the dock's top edge stays put. */
 .app-shell[data-player-expanded="true"] .youtube-player-panel {
   position: fixed !important;
   z-index: 42 !important;
   top: auto !important;
   right: max(10px, env(safe-area-inset-right)) !important;
-  bottom: calc(96px + env(safe-area-inset-bottom)) !important;
+  bottom: var(--pw-dock-bar-clearance, calc(96px + env(safe-area-inset-bottom))) !important;
   left: auto !important;
   transform: none !important;
   width: min(164px, 43vw) !important;
   max-width: 164px !important;
-  max-height: calc(var(--pw-expanded-dock-reserve, 310px) - 112px - env(safe-area-inset-bottom)) !important;
+  max-height: calc(var(--pw-expanded-dock-reserve, 310px) - var(--pw-dock-bar-clearance, calc(96px + env(safe-area-inset-bottom))) - 16px) !important;
   padding: 5px !important;
   border-radius: 11px !important;
 }
@@ -1296,7 +1297,7 @@
   width: 100% !important;
   height: auto !important;
   aspect-ratio: 16 / 9 !important;
-  max-height: calc(var(--pw-expanded-dock-reserve, 310px) - 166px - env(safe-area-inset-bottom)) !important;
+  max-height: calc(var(--pw-expanded-dock-reserve, 310px) - var(--pw-dock-bar-clearance, calc(96px + env(safe-area-inset-bottom))) - 70px) !important;
 }
 .app-shell[data-player-expanded="true"] .mobile-player-overlay {
   padding-bottom: calc(var(--pw-expanded-dock-reserve, 310px) + env(safe-area-inset-bottom)) !important;
