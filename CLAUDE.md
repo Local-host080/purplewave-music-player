@@ -2,11 +2,7 @@
 
 @AGENTS.md
 
-## PurpleWave specifics
-
-- Commands: `npm ci`, `npm test` (node --test + vitest), `npm run build`. GitHub Pages build: `GITHUB_ACTIONS=true npm run build` (changes the base path to `/purplewave-music-player/`).
-- Invariants: exactly two authorised accounts; private room `purplewave-private`; room writes only via `pw_publish_room_command`; Personal Mode never publishes room commands; YouTube playback only through the official embed; $0 infrastructure.
-- Owner-approved autonomy: work through the backlog without waiting for per-task instructions, but stop and ask before anything under AGENTS.md "Safety boundaries" or anything irreversible.
+Shared repository rules (workflow, safety boundaries, project commands and invariants) live in `AGENTS.md`, imported above, so every coding agent follows the same instructions. This file adds only Claude Code's general engineering guidelines.
 
 ## General engineering guidelines
 

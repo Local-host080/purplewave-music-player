@@ -5,7 +5,7 @@
 - Make changes on a dedicated feature or chore branch and open a pull request targeting `main`.
 - Keep pull requests focused and explain the reason for each change.
 - Do not merge pull requests or trigger production deployments. Wait for explicit approval from the repository owner.
-- Claude Code is the implementation environment; keep each task scoped to one feature or bug.
+- Use Codex cloud tasks for implementation when available; keep each task scoped to one feature or bug.
 - Before starting implementation, inspect the relevant code and state a short plan.
 - Keep implementation, review, and release as separate steps. A successful build or AI review is not permission to merge or deploy.
 
