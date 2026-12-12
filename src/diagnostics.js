@@ -3,7 +3,17 @@ const MAX_EVENT_BYTES = 256 * 1024;
 const MAX_STRING_LENGTH = 300;
 const MAX_OBJECT_NODES = 120;
 const MAX_DEPTH = 4;
-const SENSITIVE_KEY = /(?:password|token|secret|authorization|cookie|email|phone|user.?id|access.?key|api.?key|credential|headers?|form|query|body|payload|private|session)/i;
+const SENSITIVE_KEY = /(?:password|token|secret|authorization|cookie|email|phone|user.?id|access.?key|api.?key|credential|headers?|query|body|payload|private|session)/i;
+const FORM_DATA_WORDS = new Set(['data', 'value', 'values', 'field', 'fields', 'input', 'inputs', 'entries']);
+
+// Form data is matched on whole key words (camelCase, snake_case, kebab-case), so
+// `form`, `formData`, `formValue` and `loginForm` are dropped while unrelated keys
+// that merely contain the letters (`platform`, `formFactor`) are kept.
+function isFormDataKey(key) {
+  const words = String(key).replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  return words.some((word, index) => word === 'formdata' || word === 'forms'
+    || (word === 'form' && (index === words.length - 1 || FORM_DATA_WORDS.has(words[index + 1]))));
+}
 
 function createNonIdentifyingId(prefix) {
   try {
@@ -78,7 +88,7 @@ function sanitizeValue(value, state, depth) {
   if (prototype !== Object.prototype && prototype !== null) return undefined;
   const output = {};
   for (const [key, item] of Object.entries(value).slice(0, 30)) {
-    if (SENSITIVE_KEY.test(key)) continue;
+    if (SENSITIVE_KEY.test(key) || isFormDataKey(key)) continue;
     if (key === 'target' || key === 'currentTarget' || key === 'srcElement') continue;
     const clean = sanitizeValue(item, state, depth + 1);
     if (clean !== undefined) output[String(key).slice(0, 80)] = clean;

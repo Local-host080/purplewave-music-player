@@ -102,3 +102,22 @@ test('runtime listeners record sanitized errors and are removed cleanly', () => 
   dispose();
   assert.equal(listeners.size, 0);
 });
+
+test('form-data redaction matches whole key words, not the substring "form"', () => {
+  const clean = sanitizeDiagnosticData({
+    platform: 'iOS', formFactor: 'tablet', performanceMs: 12, transform: 'none', information: 'kept',
+    form: { email: 'a@b.co' }, formData: 'x', form_data: 'x', 'form-values': 'x', formValue: 'x', formFields: ['x'],
+    loginForm: { password: 'x' }, signup_form: 'x', forms: ['x'], FormInput: 'x',
+    password: 'x', apiKey: 'x', accessToken: 'x', authorization: 'x', cookie: 'x', userId: 'x',
+  });
+  assert.deepEqual(clean, { platform: 'iOS', formFactor: 'tablet', performanceMs: 12, transform: 'none', information: 'kept' });
+});
+
+test('export keeps platform in the environment while still redacting nested credentials', () => {
+  const diagnostics = createDiagnostics({ now: () => 0, environment: { browser: 'Safari', platform: 'iOS', formFactor: 'phone', session: { token: 'x' } } });
+  const report = diagnostics.exportReport({ formData: { password: 'x' }, platform: 'iOS', note: 'contact a@b.co Bearer abc.def' });
+  assert.deepEqual(report.environment, { browser: 'Safari', platform: 'iOS', formFactor: 'phone' });
+  assert.deepEqual(report.extra, { platform: 'iOS', note: 'contact [redacted-email] Bearer [redacted]' });
+  assert.equal(report.events[0].details.platform, 'iOS');
+  assert.equal(JSON.stringify(report).includes('"x"'), false);
+});

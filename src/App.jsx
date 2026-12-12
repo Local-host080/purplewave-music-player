@@ -934,7 +934,7 @@ useEffect(() => {
 
   const TrackRow = ({ track, index }) => (
     <div className={`track-row ${current?.id === track.id ? 'selected' : ''}`} key={track.id}>
-      <div className="track-index" onClick={() => playTrack(track)}>{current?.id === track.id && playing ? <span className="playing-bars">â–®â–®</span> : index + 1}</div>
+      <div className="track-index" onClick={() => playTrack(track)}>{current?.id === track.id && playing ? <span className="playing-bars">▮▮</span> : index + 1}</div>
       <button className="track-art" onClick={() => playTrack(track)}><img src={track.thumbnail || thumb(track.id)} alt="" /></button>
       <button className="track-name" onClick={() => playTrack(track)}>
         <strong>{track.title}</strong><span>{track.artist}</span>
@@ -962,7 +962,7 @@ if (!session) {
           {loginError && <p className="login-error" role="alert">{loginError}</p>}
           <button className="login-submit" type="submit">Sign in to PurpleWave</button>
         </form>
-        <p className="login-footer"><span>â™«</span> Just you, your music, and good vibes.</p>
+        <p className="login-footer"><span>♫</span> Just you, your music, and good vibes.</p>
       </section>
     </main>
   );
@@ -1012,7 +1012,7 @@ if (!session) {
           {activeView === 'Home' ? <>
             <section className="hero-card">
               <div className="hero-copy"><span className="eyebrow"><span className="pulse-dot"/> MADE FOR YOUR MOMENT</span><h1>Find your<br/><em>frequency.</em></h1><p>All the sounds you love, in one place. Press play and let the day unfold.</p><button className="primary-button" onClick={() => playTrack(tracks[0])}><Play size={17} fill="currentColor"/> Start listening</button></div>
-              <div className="hero-visual"><div className="visual-ring ring-one"/><div className="visual-ring ring-two"/><div className="visual-disc"><Disc3 size={112} strokeWidth={1.1}/><span/></div><div className="floating-note note-one">â™«</div><div className="floating-note note-two">â™ª</div><div className="visual-caption">SOUND ON <span>â—</span></div></div>
+              <div className="hero-visual"><div className="visual-ring ring-one"/><div className="visual-ring ring-two"/><div className="visual-disc"><Disc3 size={112} strokeWidth={1.1}/><span/></div><div className="floating-note note-one">♫</div><div className="floating-note note-two">♪</div><div className="visual-caption">SOUND ON <span>●</span></div></div>
             </section>
             <section className="section-block"><div className="section-heading"><div><span className="eyebrow">PICK UP WHERE YOU LEFT OFF</span><h2>Made for you</h2></div><button className="text-button" onClick={() => setActiveView('Your Library')}>See your library</button></div>
               <div className="album-grid">{tracks.slice(0, 4).map((t, i) => <button className="album-card" key={t.id} onClick={() => playTrack(t)}><div className="album-image"><img src={thumb(t.id)} alt=""/><span className="album-play"><Play size={20} fill="currentColor"/></span></div><strong>{t.title}</strong><span>{t.artist}</span></button>)}</div>
@@ -1023,7 +1023,7 @@ if (!session) {
               {activeView.startsWith('playlist:') ? (() => { const p = playlists.find(x => `playlist:${x.id}` === activeView); const items = p?.ids.map(id => [...tracks, ...liked, ...recent].find(t => t.id === id)).filter(Boolean) || []; return items.length ? <div className="track-list">{items.map((t,i)=><TrackRow track={t} index={i} key={t.id}/>)}</div> : <div className="empty-state"><ListMusic size={32}/><strong>This playlist is ready for a soundtrack.</strong><span>Add songs to it from the queue menu.</span></div>; })() :
               visibleTracks.length ? <div className="track-list">{visibleTracks.map((t,i)=><TrackRow track={t} index={i} key={t.id}/>)}</div> : <div className="empty-state"><Music2 size={32}/><strong>Nothing here just yet.</strong><span>Play a song or save one to build your collection.</span></div>}
             </section>}
-          <footer>Made for listening <span>âœ¦</span> PurpleWave</footer>
+          <footer>Made for listening <span>✦</span> PurpleWave</footer>
         </div>
       </main>
 
