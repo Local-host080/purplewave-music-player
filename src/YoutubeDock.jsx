@@ -74,25 +74,33 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     const watchZone = innerWidth <= 760 ? 244 : 272;
     shell.style.setProperty('--pw-home-dock-top', `${headerBottom + safeTop + 8}px`);
     shell.style.setProperty('--pw-home-dock-zone', `${layoutStateRef.current.mode === 'watch' ? watchZone : compactZone}px`);
-    shell.style.setProperty('--pw-expanded-dock-reserve', `${innerWidth <= 760 ? 300 : 310}px`);
+    const cap = innerWidth <= 760 ? 300 : 310;
+    shell.style.setProperty('--pw-expanded-dock-cap', `${cap}px`);
     const safeBottom = Math.max(0, parseFloat(css.getPropertyValue('--pw-safe-bottom')) || 0);
-    shell.style.setProperty('--pw-dock-bar-clearance', `${playbackBarClearance(shell, safeBottom)}px`);
+    const clearance = playbackBarClearance(shell, safeBottom);
+    shell.style.setProperty('--pw-dock-bar-clearance', `${clearance}px`);
     shell.dataset.dockLayout = isSideDockLayout() ? 'side' : 'stack';
     const panel = panelRef.current;
     const visible = !dockStateRef.current.hidden;
+    // Now Playing keeps only the space the dock really occupies (bar clearance + measured dock height),
+    // so the artwork gets everything else. The cap still bounds the dock's own max-height, which keeps
+    // this measurement from feeding back into itself.
+    const dockHeight = panel.offsetHeight || panel.getBoundingClientRect().height;
+    shell.style.setProperty('--pw-expanded-dock-reserve', `${!visible ? clearance + 8 : dockHeight ? Math.min(cap + safeBottom, Math.ceil(clearance + dockHeight + 12)) : cap + safeBottom}px`);
     const rect = panel.getBoundingClientRect();
     shell.style.setProperty('--pw-dock-side-reserve', `${visible ? Math.ceil(panel.offsetWidth || rect.width) + 16 : 0}px`);
     shell.style.setProperty('--pw-dock-scroll-reserve', `${visible && rect.height > 0 ? Math.max(0, Math.ceil(innerHeight - rect.top)) + 8 : 0}px`);
   };
 
-  // Clamp a saved position to the current layout. A side-column layout also places a dock that has
-  // never been moved, because there is no CSS anchor for that column.
+  // Clamp the position the user chose (requestedLeft/Top) to the current layout. Clamping from the
+  // last clamped value ratcheted: a header that was briefly taller at load pushed the saved top down for
+  // good. A side-column layout also places a dock that has never been moved, as that column has no CSS anchor.
   const reclampDock = prev => {
     if (prev.hidden) return prev;
     if (prev.left === null || prev.top === null) {
       return isSideDockLayout() ? { ...prev, ...clamp(innerWidth, innerHeight) } : prev;
     }
-    const next = clamp(prev.left, prev.top);
+    const next = clamp(prev.requestedLeft ?? prev.left, prev.requestedTop ?? prev.top);
     return next.left === prev.left && next.top === prev.top ? prev : { ...prev, ...next };
   };
 
@@ -111,7 +119,7 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
       { width: panel?.offsetWidth || rect?.width || 252, height: panel?.offsetHeight || rect?.height || 170 },
       event.shiftKey
     );
-    if (next) setDock(next);
+    if (next) setDock(next.left !== null && next.top !== null ? { ...next, requestedLeft: next.left, requestedTop: next.top } : next);
   };
 
   useLayoutEffect(() => {
@@ -174,7 +182,7 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
       drag.panel.style.setProperty('--pw-dock-top', `${position.top}px`);
       const side = swipeAway ? (dx < 0 ? 'left' : 'right') : position.left + width / 2 < innerWidth / 2 ? 'left' : 'right';
       diagnostics?.record('dock', cancelled ? 'drag-cancel' : swipeAway ? 'swipe-away' : 'drag-commit', { ...position, side, hidden: swipeAway, cancelled, mode });
-      setDock(prev => ({ ...prev, ...position, hidden: swipeAway, side }));
+      setDock(prev => ({ ...prev, ...position, requestedLeft: position.left, requestedTop: position.top, hidden: swipeAway, side }));
     } else if (drag.hiddenAtStart) setDock(prev => ({ ...prev, hidden: false }));
     cleanup(drag);
   };
@@ -229,8 +237,12 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
   };
 
   useEffect(() => {
-    const reclamp = () => {
+    const reclamp = event => {
       if (dragRef.current) return;
+      // A viewport that shrinks while a text field has focus is the on-screen keyboard (layout-resizing
+      // browsers). Clamping into the shortened viewport pushed the dock up over the search box being typed
+      // in; leave it where it is (behind the keyboard at worst) and reclamp once the field loses focus.
+      if (event?.type !== 'orientationchange' && isTypingTarget(document.activeElement)) return;
       syncLayoutVariables();
       setDock(reclampDock);
     };

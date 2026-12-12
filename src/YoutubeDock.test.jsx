@@ -67,7 +67,7 @@ beforeEach(() => {
     }
     if (this.classList?.contains('topbar')) return rect(0, 0, window.innerWidth, window.innerWidth <= 760 ? 142 : 105);
     if (this.classList?.contains('content-scroll')) {
-      const header = window.innerWidth <= 760 ? 142 : 105;
+      const header = (window.innerWidth <= 760 ? 142 : 105) + (window.__qaHeaderGrowth || 0);
       const zone = parseFloat(shell?.style.getPropertyValue('--pw-home-dock-zone')) || 202;
       const home = shell?.dataset.view === 'Home' && shell.dataset.playerExpanded !== 'true';
       return rect(0, header + (home ? zone + 16 : 0), window.innerWidth, window.innerHeight);
@@ -372,9 +372,9 @@ describe('YoutubeDock phone playback bar clearance', () => {
     const rule = css.split('.app-shell[data-player-expanded="true"] .youtube-player-panel {')[1].split('}')[0];
     const clearance = 'var(--pw-dock-bar-clearance, calc(96px + env(safe-area-inset-bottom)))';
     expect(rule).toContain(`bottom: ${clearance} !important`);
-    expect(rule).toContain(`max-height: calc(var(--pw-expanded-dock-reserve, 310px) - ${clearance} - 16px) !important`);
+    expect(rule).toContain(`max-height: calc(var(--pw-expanded-dock-cap, 310px) - ${clearance} - 16px) !important`);
     const embed = css.split('.app-shell[data-player-expanded="true"] .youtube-player-panel .youtube-embed {')[1].split('}')[0];
-    expect(embed).toContain(`max-height: calc(var(--pw-expanded-dock-reserve, 310px) - ${clearance} - 70px) !important`);
+    expect(embed).toContain(`max-height: calc(var(--pw-expanded-dock-cap, 310px) - ${clearance} - 70px) !important`);
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 });
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 812 });
     render(<Harness view="Explore" expanded initial={{ left: null, top: null, hidden: false, side: 'right' }} />);
@@ -495,5 +495,66 @@ describe('YoutubeDock protected regions (#36)', () => {
     rerender(<Harness view="Search" expanded />);
     await waitFor(() => expect(shellOf().dataset.dockLayout).toBe('side'));
     expect(document.getElementById('purplewave-youtube-player')).toBe(host);
+  });
+});
+
+describe('Now Playing reserve follows the measured dock (#36 artwork)', () => {
+  it('reserves bar clearance + measured dock height, falls back to the cap, and frees the space when hidden', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 667 });
+    const reserve = () => document.querySelector('.app-shell').style.getPropertyValue('--pw-expanded-dock-reserve');
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
+    let height = 0;
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get() { return this.id === 'youtube-player-panel' ? height : 0; } });
+    try {
+      const { rerender } = render(<Harness view="Explore" expanded />);
+      // Unmeasured dock: keep the old cap so nothing is under-reserved.
+      expect(reserve()).toBe('300px');
+      height = 132;
+      rerender(<Harness view="Explore" expanded initialMode="watch" />);
+      fireEvent(window, new Event('resize'));
+      const clearance = () => parseFloat(document.querySelector('.app-shell').style.getPropertyValue('--pw-dock-bar-clearance'));
+      await waitFor(() => expect(reserve()).toBe(`${clearance() + 132 + 12}px`));
+      fireEvent.keyDown(screen.getByRole('button', { name: /drag youtube player/i }), { key: 'h' });
+      await waitFor(() => expect(reserve()).toBe(`${clearance() + 8}px`));
+    } finally {
+      if (descriptor) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', descriptor); else delete HTMLElement.prototype.offsetHeight;
+    }
+  });
+});
+
+describe('saved dock position after a transient layout change (#36)', () => {
+  it('returns to the chosen position once a temporarily taller header settles', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 });
+    localStorage.setItem('pw-youtube-dock-v1', JSON.stringify({ left: 40, top: 160, requestedLeft: 40, requestedTop: 160, hidden: false, side: 'left' }));
+    window.__qaHeaderGrowth = 40; // e.g. status text or fonts not settled on first layout
+    try {
+      render(<Harness view="Search" initial={JSON.parse(localStorage.getItem("pw-youtube-dock-v1"))} />);
+      await waitFor(() => expect(readDock().top).toBe(142 + 40 + 8));
+      window.__qaHeaderGrowth = 0;
+      fireEvent(window, new Event('resize'));
+      await waitFor(() => expect(readDock().top).toBe(160));
+      expect(JSON.parse(localStorage.getItem('pw-youtube-dock-v1'))).toMatchObject({ top: 160, requestedTop: 160 });
+    } finally { delete window.__qaHeaderGrowth; }
+  });
+});
+
+describe('on-screen keyboard (#36)', () => {
+  it('does not push the dock over the focused search box when the viewport shrinks for the keyboard', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 667 });
+    render(<Harness view="Search" initialMode="watch" initial={{ left: 20, top: 300, requestedLeft: 20, requestedTop: 300, hidden: false, side: 'left' }} />);
+    await waitFor(() => expect(readDock().top).toBe(300));
+    const input = document.createElement('input');
+    document.querySelector('.topbar').append(input);
+    input.focus();
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 360 }); // keyboard open
+    fireEvent(window, new Event('resize'));
+    expect(readDock().top).toBe(300);
+    input.blur();
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 667 }); // keyboard closed
+    fireEvent(window, new Event('resize'));
+    await waitFor(() => expect(readDock().top).toBe(300));
   });
 });

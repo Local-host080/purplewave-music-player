@@ -1276,7 +1276,7 @@
   transform: none !important;
   width: min(164px, 43vw) !important;
   max-width: 164px !important;
-  max-height: calc(var(--pw-expanded-dock-reserve, 310px) - var(--pw-dock-bar-clearance, calc(96px + env(safe-area-inset-bottom))) - 16px) !important;
+  max-height: calc(var(--pw-expanded-dock-cap, 310px) - var(--pw-dock-bar-clearance, calc(96px + env(safe-area-inset-bottom))) - 16px) !important;
   padding: 5px !important;
   border-radius: 11px !important;
 }
@@ -1297,10 +1297,11 @@
   width: 100% !important;
   height: auto !important;
   aspect-ratio: 16 / 9 !important;
-  max-height: calc(var(--pw-expanded-dock-reserve, 310px) - var(--pw-dock-bar-clearance, calc(96px + env(safe-area-inset-bottom))) - 70px) !important;
+  max-height: calc(var(--pw-expanded-dock-cap, 310px) - var(--pw-dock-bar-clearance, calc(96px + env(safe-area-inset-bottom))) - 70px) !important;
 }
 .app-shell[data-player-expanded="true"] .mobile-player-overlay {
-  padding-bottom: calc(var(--pw-expanded-dock-reserve, 310px) + env(safe-area-inset-bottom)) !important;
+  /* The reserve already includes the bar clearance, which includes the safe-area inset. */
+  padding-bottom: var(--pw-expanded-dock-reserve, calc(310px + env(safe-area-inset-bottom))) !important;
 }
 /* Now Playing (#36): keep controls clear of the dock.
    - A playback error message shrinks and scrolls inside the dock instead of spilling onto the playback bar
