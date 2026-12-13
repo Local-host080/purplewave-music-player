@@ -2018,10 +2018,19 @@ footer { color: #82768f; padding-bottom: 22px; }
   .player-extras { min-width: 0; }
   .player-extras input[type="range"] { width: 56px; min-width: 0; }
 }
-/* YouTube asks for a player of at least 200x200. Applied where there is room (tablet and desktop). */
+/* YouTube asks for a player of at least 200x200. Short landscape screens have no room for it above the bar. */
 @media (min-width: 761px) and (min-height: 501px) {
   .app-shell:not([data-player-expanded="true"]) .youtube-player-panel.compact { width: 238px !important; }
   .app-shell:not([data-player-expanded="true"]) .youtube-player-panel.compact .youtube-embed { height: 200px !important; aspect-ratio: auto !important; }
 }
 /* Landscape phones: keep the volume row centred, clear of the video column. */
 .app-shell[data-dock-layout="side"][data-player-expanded="true"] .mobile-player-overlay .expanded-volume { align-self: center !important; justify-self: center !important; margin-left: auto !important; margin-right: auto !important; }
+/* Very short phones: drop the artwork so every Now Playing control stays above the video dock. */
+@media (max-width: 760px) and (max-height: 600px) and (orientation: portrait) {
+  .app-shell[data-player-expanded="true"] .mobile-player-overlay { gap: 9px !important; }
+  .app-shell[data-player-expanded="true"] .mobile-player-overlay .expanded-art { display: none !important; }
+}
+/* Song rows have a seventh item (add to playlist); give it a column so it does not wrap. */
+@media (min-width: 761px) {
+  .app-shell .track-row { grid-template-columns: 28px 43px minmax(0,1fr) 55px 32px 30px 30px; }
+}
