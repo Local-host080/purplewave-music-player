@@ -640,7 +640,6 @@ useEffect(() => {
     }
     publishRoomState(track, true, 'track');
     setQueue(prev => prev.length ? prev : tracks.filter(t => t.id !== track.id));
-    setPlayerExpanded(false);
   }
   function togglePlay() {
     if (!current) return;

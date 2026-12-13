@@ -78,4 +78,17 @@ describe('play button', () => {
     state = 2;
     await waitFor(() => expect(icon('play')).not.toBeNull(), { timeout: 2000 });
   });
+
+  it('keeps the full-screen player open on next and previous', async () => {
+    vi.stubGlobal('fetch', async () => ({ ok: true }));
+    window.YT = { PlayerState: {}, Player: function Player() { return { setVolume() {}, destroy() {} }; } };
+
+    const { container } = render(<App />);
+    await waitFor(() => expect(container.querySelector('.player-track')).not.toBeNull());
+    fireEvent.click(container.querySelector('.player-track'));
+    for (const name of ['skip-forward', 'skip-back']) {
+      fireEvent.click(container.querySelector(`.expanded-controls .lucide-${name}`).closest('button'));
+      expect(container.querySelector('.mobile-player-overlay')).not.toBeNull();
+    }
+  });
 });
