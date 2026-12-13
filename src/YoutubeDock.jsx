@@ -26,6 +26,14 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     return barHeight + 20 + safeBottom;
   };
 
+  // Bottom of the header (or an open settings panel) as it sits at the top of the page. The dock is fixed, so
+  // measuring against the viewport while scrolled left it over the header after scrolling back.
+  const headerBottomAtTop = shell => {
+    const header = shell.querySelector('.pw-settings-panel') || shell.querySelector('.topbar');
+    const bottom = header?.getBoundingClientRect().bottom;
+    return bottom ? bottom + window.scrollY : header?.offsetHeight || 105;
+  };
+
   const clamp = (left, top) => {
     const panel = panelRef.current;
     const width = panel?.offsetWidth || (layoutStateRef.current.mode === 'watch' ? 394 : 252);
@@ -45,7 +53,7 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     }
     if (shell?.dataset.view === 'Home' && shell.dataset.playerExpanded !== 'true') {
       // An open settings panel sits between the header and Home content, so the dock zone starts below it.
-      const headerBottom = (shell.querySelector('.pw-settings-panel') || topbar)?.getBoundingClientRect().bottom || topbar?.offsetHeight || 105;
+      const headerBottom = headerBottomAtTop(shell);
       const zoneHeight = parseFloat(shell.style.getPropertyValue('--pw-home-dock-zone')) || (layoutStateRef.current.mode === 'watch' ? 270 : 178);
       minTop = headerBottom + inset('--pw-safe-top') + 8;
       maxTop = Math.max(minTop, headerBottom + zoneHeight - height - 8);
@@ -68,10 +76,9 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
   const syncLayoutVariables = () => {
     const shell = panelRef.current?.closest('.app-shell');
     if (!shell) return;
-    const topbar = shell.querySelector('.topbar');
     const css = getComputedStyle(document.documentElement);
     const safeTop = Math.max(0, parseFloat(css.getPropertyValue('--pw-safe-top')) || 0);
-    const headerBottom = (shell.querySelector('.pw-settings-panel') || topbar)?.getBoundingClientRect().bottom || topbar?.offsetHeight || 105;
+    const headerBottom = headerBottomAtTop(shell);
     const compactZone = 202;
     const watchZone = innerWidth <= 760 ? 244 : 272;
     shell.style.setProperty('--pw-home-dock-top', `${headerBottom + safeTop + 8}px`);

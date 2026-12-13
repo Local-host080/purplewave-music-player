@@ -1976,3 +1976,24 @@ footer { color: #82768f; padding-bottom: 22px; }
 @media (max-width: 760px) {
   .topbar .top-greeting { flex-basis: 150px; }
 }
+
+/* Fixes from the 13 Dec iOS recording. */
+/* The hidden tab sits flush with the screen edge and stays within the 16px page margin, so it covers no text. */
+.app-shell .youtube-player-panel.dock-hidden.dock-hidden-left:not(.is-dragging) {
+  left: var(--pw-safe-left, 0px) !important;
+  right: auto !important;
+  transform: translateX(calc(-100% + 14px)) !important;
+}
+.app-shell .youtube-player-panel.dock-hidden.dock-hidden-right:not(.is-dragging) {
+  left: auto !important;
+  right: var(--pw-safe-right, 0px) !important;
+  transform: translateX(calc(100% - 14px)) !important;
+}
+/* A hidden dock needs no space above Home content. */
+.app-shell[data-view="Home"]:not([data-player-expanded="true"]):has(.youtube-player-panel.dock-hidden) .content-scroll {
+  padding-top: 18px !important;
+}
+/* iOS zooms the page when a focused field has text smaller than 16px. */
+@media (max-width: 760px), (pointer: coarse) {
+  .search-box input, .login-form input { font-size: 16px; }
+}

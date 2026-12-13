@@ -664,3 +664,39 @@ describe('YoutubeDock trailing click after a drag', () => {
     await waitFor(() => expect(readDock().hidden).toBe(false));
   });
 });
+
+describe('YoutubeDock fixes from the 13 Dec iOS recording', () => {
+  const stylesheet = async () => (await import('node:fs')).readFileSync('src/styles.css', 'utf8');
+
+  it('places the Home dock below the header even when it is measured while scrolled', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 });
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    Object.defineProperty(window, 'scrollY', { configurable: true, value: 300 });
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      const rect = original.call(this);
+      return this.classList?.contains('topbar') ? { ...rect, top: rect.top - 300, bottom: rect.bottom - 300 } : rect;
+    };
+    try {
+      render(<Harness view="Home" />);
+      await waitFor(() => expect(document.querySelector('.app-shell').style.getPropertyValue('--pw-home-dock-top')).toBe('150px'));
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = original;
+      Object.defineProperty(window, 'scrollY', { configurable: true, value: 0 });
+    }
+  });
+
+  it('keeps the hidden tab inside the 16px page margin', async () => {
+    const css = await stylesheet();
+    expect(css).toMatch(/\.dock-hidden-left:not\(\.is-dragging\) \{[^}]*left: var\(--pw-safe-left, 0px\) !important;[^}]*translateX\(calc\(-100% \+ 14px\)\) !important;/);
+    expect(css).toMatch(/\.dock-hidden-right:not\(\.is-dragging\) \{[^}]*right: var\(--pw-safe-right, 0px\) !important;[^}]*translateX\(calc\(100% - 14px\)\) !important;/);
+  });
+
+  it('does not reserve Home space for a hidden dock', async () => {
+    expect(await stylesheet()).toMatch(/:has\(\.youtube-player-panel\.dock-hidden\) \.content-scroll \{\s*padding-top: 18px !important;/);
+  });
+
+  it('uses 16px text in fields on phones so iOS does not zoom on focus', async () => {
+    expect(await stylesheet()).toMatch(/@media \(max-width: 760px\), \(pointer: coarse\) \{\s*\.search-box input, \.login-form input \{ font-size: 16px; \}/);
+  });
+});

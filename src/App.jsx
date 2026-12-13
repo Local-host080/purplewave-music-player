@@ -5,6 +5,7 @@ import { resolveYoutubePlaybackEvent, getPlaybackDisplayState, AUTOPLAY_CONFIRM_
 import { claimRoomEndedEvent, checkRoom, nextRoomRetryDelay, ROOM_STATUS_TEXT } from './togetherMode.js';
 import { createYouTubeProvider } from './providers/youtubeProvider.js';
 import YoutubeDock from './YoutubeDock.jsx';
+import { useBackToClose } from './useBackToClose.js';
 
 import { createDiagnostics, createPointerDiagnostics, detectBrowser, installBrowserDiagnostics, attachDiagnosticsDownload, shouldEnableDiagnostics } from './diagnostics.js';
 
@@ -68,6 +69,7 @@ const [loginError, setLoginError] = useState('');
   const [volume, setVolume] = useState(70);
   const [mobileNav, setMobileNav] = useState(false);
   const [playerExpanded, setPlayerExpanded] = useState(false);
+  useBackToClose(playerExpanded, () => setPlayerExpanded(false));
   const [toast, setToast] = useState('');
   const [roomStatus, setRoomStatus] = useState('Connecting room...');
   const [roomReady, setRoomReady] = useState(false);
@@ -419,8 +421,8 @@ useEffect(() => {
           setPlayerReady(true);
           setPlayerError('');
           event.target.setVolume(muted ? 0 : volume);
-          // Load a preview only. Mobile browsers require a fresh tap to start audio.
-          if (current?.id) event.target.cueVideoById({ videoId: current.id, startSeconds: Math.max(0, Number(playbackPosition) || 0) });
+          // The load effect below cues the current track. Cueing here used the track from when the player was
+          // created, which could be older than the one restored since.
         },
         onStateChange: (event) => {
           diagnosticsRef.current?.record('youtube', 'player-state', { state: event.data, actualPlaying: event.data === window.YT.PlayerState.PLAYING, desiredPlaying: playbackIntentRef.current, videoId: event.target?.getVideoData?.()?.video_id || null, currentVideoId: activeVideoIdRef.current });
@@ -832,7 +834,8 @@ useEffect(() => {
   }
   function startRemotePlayback() {
     const player = youtubePlayerRef.current;
-    if (!player || !current?.id) return;
+    // Before onReady the player ignores commands; marking the track as loaded then would leave the old video up.
+    if (!playerReady || !player || !current?.id) return;
     activeVideoIdRef.current = current.id;
     playbackIntentRef.current = true;
     diagnosticsRef.current?.record('youtube', 'autoplay-attempt', { videoId: current.id, source: 'together-remote', userGesture: true });
