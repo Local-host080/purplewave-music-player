@@ -1784,40 +1784,6 @@ footer { color: #82768f; padding-bottom: 22px; }
   }
 }
 
-/* Reserve responsive space for the dock above Home content. */
-.app-shell[data-view="Home"]:not([data-player-expanded="true"]) .content-scroll {
-  padding-top: calc(var(--pw-home-dock-zone, 202px) + 16px) !important;
-}
-.app-shell[data-view="Home"]:not([data-player-expanded="true"]) .youtube-player-panel:not([style*="--pw-dock-left"]) {
-  position: fixed !important;
-  z-index: 30 !important;
-  top: var(--pw-home-dock-top, 113px) !important;
-  right: max(16px, env(safe-area-inset-right)) !important;
-  bottom: auto !important;
-  left: auto !important;
-  transform: none !important;
-}
-.app-shell[data-view="Home"]:not([data-player-expanded="true"]) .youtube-player-panel {
-  width: min(224px, calc(100vw - 40px)) !important;
-  max-height: calc(var(--pw-home-dock-zone, 202px) - 16px) !important;
-}
-.app-shell[data-view="Home"]:not([data-player-expanded="true"]) .youtube-player-panel.watch {
-  width: min(360px, calc(100vw - 32px)) !important;
-  max-width: calc(100vw - 32px) !important;
-}
-.app-shell[data-view="Home"]:not([data-player-expanded="true"]) .youtube-player-panel .youtube-embed {
-  width: 100% !important;
-  height: auto !important;
-  aspect-ratio: 16 / 9 !important;
-  max-height: calc(var(--pw-home-dock-zone, 202px) - 60px) !important;
-}
-@media (max-width: 760px) {
-  .app-shell[data-view="Home"]:not([data-player-expanded="true"]) .youtube-player-panel.watch {
-    width: min(320px, calc(100vw - 40px)) !important;
-    max-width: calc(100vw - 40px) !important;
-  }
-}
-
 /* Keep the dock below Now Playing controls and above the playback bar. The bar clearance is
    measured by YoutubeDock; max-heights subtract it so the dock's top edge stays put. */
 .app-shell[data-player-expanded="true"] .youtube-player-panel {
@@ -1939,14 +1905,11 @@ footer { color: #82768f; padding-bottom: 22px; }
    search box and settings panel clear at rest.
    Side layout (landscape phones): the dock gets a right-hand column and the page and Now Playing
    overlay are padded away from it, because there is no vertical room to stack it. */
-.app-shell[data-dock-layout="stack"]:not([data-view="Home"]):not([data-player-expanded="true"]) {
+.app-shell[data-dock-layout="stack"]:not([data-player-expanded="true"]) {
   padding-bottom: max(100px, var(--pw-dock-scroll-reserve, 0px)) !important;
 }
 .app-shell[data-dock-layout="side"] .main-area {
   padding-right: var(--pw-dock-side-reserve, 0px) !important;
-}
-.app-shell[data-dock-layout="side"][data-view="Home"]:not([data-player-expanded="true"]) .content-scroll {
-  padding-top: 18px !important;
 }
 .app-shell[data-dock-layout="side"][data-player-expanded="true"] .mobile-player-overlay {
   padding-right: calc(var(--pw-dock-side-reserve, 0px) + 12px) !important;
@@ -1989,11 +1952,34 @@ footer { color: #82768f; padding-bottom: 22px; }
   right: var(--pw-safe-right, 0px) !important;
   transform: translateX(calc(100% - 14px)) !important;
 }
-/* A hidden dock needs no space above Home content. */
-.app-shell[data-view="Home"]:not([data-player-expanded="true"]):has(.youtube-player-panel.dock-hidden) .content-scroll {
-  padding-top: 18px !important;
-}
 /* iOS zooms the page when a focused field has text smaller than 16px. */
 @media (max-width: 760px), (pointer: coarse) {
   .search-box input, .login-form input { font-size: 16px; }
+}
+
+/* The drag position wins over the Home and Now Playing anchors, so the dock stays under the pointer. */
+.app-shell .youtube-player-panel.is-dragging {
+  left: var(--pw-drag-left) !important;
+  top: var(--pw-drag-top) !important;
+  right: auto !important;
+  bottom: auto !important;
+  transform: translate3d(var(--pw-drag-x, 0px), var(--pw-drag-y, 0px), 0) !important;
+}
+/* The grip fills the header beside the view buttons, instead of sticking out of the dock's side. */
+.youtube-player-panel:not(.dock-hidden) .youtube-player-heading .youtube-dock-handle {
+  position: static;
+  flex: 1 1 auto;
+  align-self: stretch;
+  width: auto;
+  height: auto;
+  min-height: 28px;
+  transform: none;
+  border-radius: 8px;
+  touch-action: none;
+}
+.youtube-player-panel:not(.dock-hidden) .youtube-player-heading .youtube-dock-handle span {
+  width: 28px;
+  height: 3px;
+  box-shadow: 0 5px 0 rgba(197,166,245,.55);
+  margin-bottom: 5px;
 }

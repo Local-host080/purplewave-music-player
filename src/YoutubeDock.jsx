@@ -5,9 +5,6 @@ import { getYoutubeDockKeyboardState, isTypingTarget } from './youtubeDockKeyboa
 // Landscape phones are too short to stack the dock above protected content, so the dock gets its own
 // right-hand column and the page and Now Playing overlay are padded away from it (#36).
 export const isSideDockLayout = (width = innerWidth, height = innerHeight) => height <= 500 && width > height;
-// Gap kept between the top of the page content (below the header and any settings panel) and the dock at rest.
-export const DOCK_CONTENT_LANE = 8;
-
 export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, playerExpanded, playerRef, playerError, current, needsUserPlay, playing, startRemotePlayback, pointerDiagnostics, diagnostics }) {
   const panelRef = useRef(null);
   const dragRef = useRef(null);
@@ -26,14 +23,6 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     return barHeight + 20 + safeBottom;
   };
 
-  // Bottom of the header (or an open settings panel) as it sits at the top of the page. The dock is fixed, so
-  // measuring against the viewport while scrolled left it over the header after scrolling back.
-  const headerBottomAtTop = shell => {
-    const header = shell.querySelector('.pw-settings-panel') || shell.querySelector('.topbar');
-    const bottom = header?.getBoundingClientRect().bottom;
-    return bottom ? bottom + window.scrollY : header?.offsetHeight || 105;
-  };
-
   const clamp = (left, top) => {
     const panel = panelRef.current;
     const width = panel?.offsetWidth || (layoutStateRef.current.mode === 'watch' ? 394 : 252);
@@ -43,33 +32,11 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     const shell = panel?.closest('.app-shell');
     const topbar = shell?.querySelector('.topbar');
     const minLeft = 8 + inset('--pw-safe-left');
-    let minTop = 8 + inset('--pw-safe-top');
+    const minTop = 8 + inset('--pw-safe-top');
     const maxLeft = Math.max(minLeft, innerWidth - width - 8 - inset('--pw-safe-right'));
-    const barClearance = playbackBarClearance(shell, inset('--pw-safe-bottom'));
-    let maxTop = Math.max(minTop, innerHeight - height - barClearance);
-    if (isSideDockLayout()) {
-      // Right-hand column: vertical position stays free, horizontal position is the reserved column.
-      return { left: maxLeft, top: Math.max(minTop, Math.min(maxTop, top)) };
-    }
-    if (shell?.dataset.view === 'Home' && shell.dataset.playerExpanded !== 'true') {
-      // An open settings panel sits between the header and Home content, so the dock zone starts below it.
-      const headerBottom = headerBottomAtTop(shell);
-      const zoneHeight = parseFloat(shell.style.getPropertyValue('--pw-home-dock-zone')) || (layoutStateRef.current.mode === 'watch' ? 270 : 178);
-      minTop = headerBottom + inset('--pw-safe-top') + 8;
-      maxTop = Math.max(minTop, headerBottom + zoneHeight - height - 8);
-    } else if (shell?.dataset.playerExpanded === 'true') {
-      const reserved = parseFloat(shell.style.getPropertyValue('--pw-expanded-dock-reserve')) || 320;
-      minTop = Math.max(minTop, innerHeight - reserved);
-      maxTop = Math.max(minTop, innerHeight - height - barClearance);
-    } else {
-      // Scrolling views (Search, Library, Settings…): keep the header, search box and an open settings panel
-      // clear at rest. The page is padded by the dock's footprint (--pw-dock-scroll-reserve), so any row
-      // under the dock can be scrolled up into the space above it. On screens too short for both, the dock sits
-      // as low as the playback bar allows and scrolling still reaches everything.
-      const content = shell?.querySelector('.content-scroll');
-      const contentTop = content ? content.getBoundingClientRect().top + scrollY : 0;
-      minTop = Math.min(maxTop, Math.max(minTop, contentTop + DOCK_CONTENT_LANE));
-    }
+    // The dock may sit anywhere on screen. Only the playback bar is kept clear, and Now Playing covers that.
+    const barClearance = shell?.dataset.playerExpanded === 'true' ? 8 + inset('--pw-safe-bottom') : playbackBarClearance(shell, inset('--pw-safe-bottom'));
+    const maxTop = Math.max(minTop, innerHeight - height - barClearance);
     return { left: Math.max(minLeft, Math.min(maxLeft, left)), top: Math.max(minTop, Math.min(maxTop, top)) };
   };
 
@@ -77,12 +44,6 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     const shell = panelRef.current?.closest('.app-shell');
     if (!shell) return;
     const css = getComputedStyle(document.documentElement);
-    const safeTop = Math.max(0, parseFloat(css.getPropertyValue('--pw-safe-top')) || 0);
-    const headerBottom = headerBottomAtTop(shell);
-    const compactZone = 202;
-    const watchZone = innerWidth <= 760 ? 244 : 272;
-    shell.style.setProperty('--pw-home-dock-top', `${headerBottom + safeTop + 8}px`);
-    shell.style.setProperty('--pw-home-dock-zone', `${layoutStateRef.current.mode === 'watch' ? watchZone : compactZone}px`);
     const cap = innerWidth <= 760 ? 300 : 310;
     shell.style.setProperty('--pw-expanded-dock-cap', `${cap}px`);
     const safeBottom = Math.max(0, parseFloat(css.getPropertyValue('--pw-safe-bottom')) || 0);
@@ -91,14 +52,16 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     shell.dataset.dockLayout = isSideDockLayout() ? 'side' : 'stack';
     const panel = panelRef.current;
     const visible = !dockStateRef.current.hidden;
+    // Page space is kept only for a dock still in its default place. One the user has placed floats over the page.
+    const reserving = visible && dockStateRef.current.requestedLeft == null;
     // Now Playing keeps only the space the dock really occupies (bar clearance + measured dock height),
     // so the artwork gets everything else. The cap still bounds the dock's own max-height, which keeps
     // this measurement from feeding back into itself.
     const dockHeight = panel.offsetHeight || panel.getBoundingClientRect().height;
-    shell.style.setProperty('--pw-expanded-dock-reserve', `${!visible ? clearance + 8 : dockHeight ? Math.min(cap + safeBottom, Math.ceil(clearance + dockHeight + 12)) : cap + safeBottom}px`);
+    shell.style.setProperty('--pw-expanded-dock-reserve', `${!reserving ? clearance + 8 : dockHeight ? Math.min(cap + safeBottom, Math.ceil(clearance + dockHeight + 12)) : cap + safeBottom}px`);
     const rect = panel.getBoundingClientRect();
-    shell.style.setProperty('--pw-dock-side-reserve', `${visible ? Math.ceil(panel.offsetWidth || rect.width) + 16 : 0}px`);
-    shell.style.setProperty('--pw-dock-scroll-reserve', `${visible && rect.height > 0 ? Math.max(0, Math.ceil(innerHeight - rect.top)) + 8 : 0}px`);
+    shell.style.setProperty('--pw-dock-side-reserve', `${reserving ? Math.ceil(panel.offsetWidth || rect.width) + 16 : 0}px`);
+    shell.style.setProperty('--pw-dock-scroll-reserve', `${reserving && rect.height > 0 ? Math.max(0, Math.ceil(innerHeight - rect.top)) + 8 : 0}px`);
   };
 
   // Clamp the position the user chose (requestedLeft/Top) to the current layout. Clamping from the
@@ -137,7 +100,7 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
   }, [mode, activeView, playerExpanded]);
 
   // The scroll and side reserves follow the dock's rendered position.
-  useLayoutEffect(() => { if (!dragRef.current) syncLayoutVariables(); }, [dock.left, dock.top, dock.hidden]);
+  useLayoutEffect(() => { if (!dragRef.current) syncLayoutVariables(); }, [dock.left, dock.top, dock.requestedLeft, dock.hidden]);
 
   useEffect(() => { try { localStorage.setItem('pw-youtube-dock-v1', JSON.stringify(dock)); } catch {} }, [dock]);
 

@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import YoutubeDock from './YoutubeDock.jsx';
 
 const initialDock = { left: 200, top: 120, hidden: false, side: 'right' };
+const defaultDock = { left: null, top: null, hidden: false, side: 'right' };
 
 function Harness({ initial = initialDock, initialMode = 'compact', view = 'Search', expanded = false, diagnostics, pointerDiagnostics }) {
   const [dock, setDock] = useState(initial);
@@ -284,53 +285,6 @@ describe('YoutubeDock pointer lifecycle', () => {
     expect(panel.classList.contains('is-dragging')).toBe(false);
     expect(HTMLElement.prototype.releasePointerCapture).toHaveBeenCalledWith(1);
   });
-
-  it.each([
-    ['phone', 390, 844],
-    ['tablet portrait', 820, 1180],
-    ['tablet landscape', 1180, 820],
-    ['desktop', 1440, 900],
-  ])('keeps the Home player shelf clear of hero and cards on %s', async (_label, width, height) => {
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
-    render(<Harness initial={{ left: null, top: null, hidden: false, side: 'right' }} view="Home" />);
-    const player = screen.getByLabelText('YouTube player');
-    expect(intersects(player.getBoundingClientRect(), screen.getByTestId('home-hero').getBoundingClientRect())).toBe(false);
-    expect(intersects(player.getBoundingClientRect(), screen.getByTestId('home-cards').getBoundingClientRect())).toBe(false);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Watch video' }));
-    beginAndMove({ startX: 250, startY: 160, endX: 300, endY: 210 });
-    pointer(window, 'pointerup', { clientX: 300, clientY: 210 });
-    await waitFor(() => expect(readDock().left).not.toBeNull());
-    expect(intersects(player.getBoundingClientRect(), screen.getByTestId('home-hero').getBoundingClientRect())).toBe(false);
-    expect(intersects(player.getBoundingClientRect(), screen.getByTestId('home-cards').getBoundingClientRect())).toBe(false);
-  });
-
-  it.each([
-    ['phone', 390, 844],
-    ['tablet portrait', 820, 1180],
-    ['tablet landscape', 1180, 820],
-    ['desktop', 1440, 900],
-  ])('keeps Now Playing controls and playback bar clear on %s in Compact and Watch Video', async (_label, width, height) => {
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
-    render(<Harness view="Home" expanded initial={{ left: 100, top: 200, hidden: false, side: 'right' }} />);
-    const panel = screen.getByLabelText('YouTube player');
-    for (const mode of ['compact', 'watch']) {
-      if (mode === 'watch') fireEvent.click(screen.getByRole('button', { name: 'Watch video' }));
-      for (const region of ['now-playing-art', 'now-playing-progress', 'now-playing-controls']) {
-        expect(intersects(panel.getBoundingClientRect(), screen.getByTestId(region).getBoundingClientRect())).toBe(false);
-      }
-      expect(intersects(panel.getBoundingClientRect(), screen.getByTestId('playback-bar').getBoundingClientRect())).toBe(false);
-      beginAndMove({ startX: 250, startY: 160, endX: 300, endY: 210 });
-      pointer(window, 'pointerup', { clientX: 300, clientY: 210 });
-      await waitFor(() => expect(intersects(panel.getBoundingClientRect(), screen.getByTestId('now-playing-protected').getBoundingClientRect())).toBe(false));
-      for (const region of ['now-playing-art', 'now-playing-progress', 'now-playing-controls']) {
-        expect(intersects(panel.getBoundingClientRect(), screen.getByTestId(region).getBoundingClientRect())).toBe(false);
-      }
-      expect(intersects(panel.getBoundingClientRect(), screen.getByTestId('playback-bar').getBoundingClientRect())).toBe(false);
-    }
-  });
 });
 
 // Regression coverage for D1 (#36): on phones the rendered playback bar is 100px tall, not the
@@ -458,59 +412,41 @@ describe('YoutubeDock protected regions (#36)', () => {
   const side = [[667, 375], [812, 375]];
 
   for (const [width, height] of stack) for (const mode of ['compact', 'watch']) {
-    it(`keeps the header, search box and playback bar clear on Search at ${width}×${height} (${mode})`, async () => {
+    it(`lets the dock be dragged to the top but not over the playback bar at ${width}×${height} (${mode})`, async () => {
       setViewport(width, height);
       render(<Harness view="Search" initialMode={mode} />);
       beginAndMove({ startX: 250, startY: 160, endX: 250, endY: -400 });
       pointer(window, 'pointerup', { clientX: 250, clientY: -400 });
-      const header = document.querySelector('.topbar').getBoundingClientRect();
       const bar = screen.getByTestId('playback-bar').getBoundingClientRect();
-      await waitFor(() => expect(readDock().top).toBeGreaterThanOrEqual(header.bottom));
+      await waitFor(() => expect(readDock().top).toBe(8));
       expect(shellOf().dataset.dockLayout).toBe('stack');
-      expect(intersects(panelRect(), header)).toBe(false);
       expect(intersects(panelRect(), bar)).toBe(false);
-      // The page is padded by everything from the dock's top edge down, so rows under it can scroll clear.
-      await waitFor(() => expect(shellOf().style.getPropertyValue('--pw-dock-scroll-reserve')).toBe(`${Math.ceil(height - readDock().top) + 8}px`));
+      // A dock the user has placed floats over the page: no space is kept for it.
+      await waitFor(() => expect(shellOf().style.getPropertyValue('--pw-dock-scroll-reserve')).toBe('0px'));
     });
   }
 
-  it('starts the Home dock zone below an open settings panel instead of over it', async () => {
-    setViewport(390, 844);
-    const settings = document.createElement('section');
-    settings.className = 'pw-settings-panel';
-    const original = HTMLElement.prototype.getBoundingClientRect;
-    HTMLElement.prototype.getBoundingClientRect = function () {
-      if (this === settings) return { left: 0, top: 142, right: 390, bottom: 452, width: 390, height: 310, x: 0, y: 142 };
-      return original.call(this);
-    };
-    render(<Harness view="Home" />);
-    document.querySelector('.main-area').prepend(settings);
-    fireEvent(window, new Event('resize'));
-    await waitFor(() => expect(shellOf().style.getPropertyValue('--pw-home-dock-top')).toBe('460px'));
-    HTMLElement.prototype.getBoundingClientRect = original;
-  });
-
   for (const [width, height] of side) for (const expanded of [false, true]) for (const mode of ['compact', 'watch']) {
-    it(`gives the dock its own column at ${width}×${height} landscape (${expanded ? 'Now Playing' : 'Search'}, ${mode})`, async () => {
+    it(`starts the dock in its own column, then lets it move, at ${width}×${height} landscape (${expanded ? 'Now Playing' : 'Search'}, ${mode})`, async () => {
       setViewport(width, height);
-      render(<Harness view="Search" expanded={expanded} initialMode={mode} />);
+      render(<Harness view="Search" expanded={expanded} initialMode={mode} initial={defaultDock} />);
       await waitFor(() => expect(readDock().left).not.toBeNull());
       const panel = document.querySelector('.youtube-player-panel');
       expect(shellOf().dataset.dockLayout).toBe('side');
       expect(readDock().left).toBe(width - panel.offsetWidth - 8);
       expect(shellOf().style.getPropertyValue('--pw-dock-side-reserve')).toBe(`${panel.offsetWidth + 16}px`);
-      expect(intersects(panelRect(), screen.getByTestId('playback-bar').getBoundingClientRect())).toBe(false);
-      // Vertical drag stays free inside the column; a drag toward the content snaps back to the column.
+      // Now Playing covers the playback bar, so the dock may use that space there.
+      if (!expanded) expect(intersects(panelRect(), screen.getByTestId('playback-bar').getBoundingClientRect())).toBe(false);
       beginAndMove({ startX: width - 100, startY: 100, endX: 20, endY: 60 });
       pointer(window, 'pointerup', { clientX: 20, clientY: 60 });
-      await waitFor(() => expect(readDock().left).toBe(width - panel.offsetWidth - 8));
-      expect(readDock().hidden).toBe(false);
+      await waitFor(() => expect(readDock().left).toBeLessThan(width - panel.offsetWidth - 8));
+      await waitFor(() => expect(shellOf().style.getPropertyValue('--pw-dock-side-reserve')).toBe('0px'));
     });
   }
 
   it('keeps swipe-away to the right edge working in the landscape column', async () => {
     setViewport(667, 375);
-    render(<Harness view="Search" />);
+    render(<Harness view="Search" initial={defaultDock} />);
     await waitFor(() => expect(readDock().left).not.toBeNull());
     beginAndMove({ startX: 500, startY: 100, endX: 660, endY: 105 });
     pointer(window, 'pointerup', { clientX: 660, clientY: 105 });
@@ -557,19 +493,17 @@ describe('Now Playing reserve follows the measured dock (#36 artwork)', () => {
 });
 
 describe('saved dock position after a transient layout change (#36)', () => {
-  it('returns to the chosen position once a temporarily taller header settles', async () => {
+  it('returns to the chosen position once a temporarily shorter viewport is restored', async () => {
+    const height = value => Object.defineProperty(window, 'innerHeight', { configurable: true, value });
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 });
-    localStorage.setItem('pw-youtube-dock-v1', JSON.stringify({ left: 40, top: 160, requestedLeft: 40, requestedTop: 160, hidden: false, side: 'left' }));
-    window.__qaHeaderGrowth = 40; // e.g. status text or fonts not settled on first layout
-    try {
-      render(<Harness view="Search" initial={JSON.parse(localStorage.getItem("pw-youtube-dock-v1"))} />);
-      await waitFor(() => expect(readDock().top).toBe(142 + 40 + 8));
-      window.__qaHeaderGrowth = 0;
-      fireEvent(window, new Event('resize'));
-      await waitFor(() => expect(readDock().top).toBe(160));
-      expect(JSON.parse(localStorage.getItem('pw-youtube-dock-v1'))).toMatchObject({ top: 160, requestedTop: 160 });
-    } finally { delete window.__qaHeaderGrowth; }
+    height(844);
+    render(<Harness view="Search" initial={{ left: 40, top: 500, requestedLeft: 40, requestedTop: 500, hidden: false, side: 'left' }} />);
+    height(500);
+    fireEvent(window, new Event('resize'));
+    await waitFor(() => expect(readDock().top).toBeLessThan(500));
+    height(844);
+    fireEvent(window, new Event('resize'));
+    await waitFor(() => expect(readDock().top).toBe(500));
   });
 });
 
@@ -665,35 +599,30 @@ describe('YoutubeDock trailing click after a drag', () => {
   });
 });
 
+describe('YoutubeDock free placement', () => {
+  it.each([['Home', false], ['Search', false], ['Home', true]])('stays where it is dropped on %s (Now Playing: %s)', async (view, expanded) => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1900 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+    render(<Harness view={view} expanded={expanded} initial={{ left: 1600, top: 600, hidden: false, side: 'right' }} />);
+    beginAndMove({ startX: 1610, startY: 610, endX: 710, endY: 310 });
+    pointer(window, 'pointerup', { clientX: 710, clientY: 310 });
+    await waitFor(() => expect(readDock()).toMatchObject({ left: 700, top: 300 }));
+  });
+
+  it('keeps the drag position in charge over the view anchors', async () => {
+    const css = (await import('node:fs')).readFileSync('src/styles.css', 'utf8');
+    expect(css).toMatch(/\.app-shell \.youtube-player-panel\.is-dragging \{[^}]*left: var\(--pw-drag-left\) !important;/);
+    expect(css).not.toContain('--pw-home-dock-zone');
+  });
+});
+
 describe('YoutubeDock fixes from the 13 Dec iOS recording', () => {
   const stylesheet = async () => (await import('node:fs')).readFileSync('src/styles.css', 'utf8');
-
-  it('places the Home dock below the header even when it is measured while scrolled', async () => {
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 });
-    const original = HTMLElement.prototype.getBoundingClientRect;
-    Object.defineProperty(window, 'scrollY', { configurable: true, value: 300 });
-    HTMLElement.prototype.getBoundingClientRect = function () {
-      const rect = original.call(this);
-      return this.classList?.contains('topbar') ? { ...rect, top: rect.top - 300, bottom: rect.bottom - 300 } : rect;
-    };
-    try {
-      render(<Harness view="Home" />);
-      await waitFor(() => expect(document.querySelector('.app-shell').style.getPropertyValue('--pw-home-dock-top')).toBe('150px'));
-    } finally {
-      HTMLElement.prototype.getBoundingClientRect = original;
-      Object.defineProperty(window, 'scrollY', { configurable: true, value: 0 });
-    }
-  });
 
   it('keeps the hidden tab inside the 16px page margin', async () => {
     const css = await stylesheet();
     expect(css).toMatch(/\.dock-hidden-left:not\(\.is-dragging\) \{[^}]*left: var\(--pw-safe-left, 0px\) !important;[^}]*translateX\(calc\(-100% \+ 14px\)\) !important;/);
     expect(css).toMatch(/\.dock-hidden-right:not\(\.is-dragging\) \{[^}]*right: var\(--pw-safe-right, 0px\) !important;[^}]*translateX\(calc\(100% - 14px\)\) !important;/);
-  });
-
-  it('does not reserve Home space for a hidden dock', async () => {
-    expect(await stylesheet()).toMatch(/:has\(\.youtube-player-panel\.dock-hidden\) \.content-scroll \{\s*padding-top: 18px !important;/);
   });
 
   it('uses 16px text in fields on phones so iOS does not zoom on focus', async () => {
