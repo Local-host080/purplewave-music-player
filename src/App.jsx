@@ -86,6 +86,7 @@ const [loginError, setLoginError] = useState('');
   const playerRef = useRef(null);
   const youtubePlayerRef = useRef(null);
   const lastLoadedVideoRef = useRef(null);
+  const lastPlayerSeenRef = useRef('');
   const recoveryStateRef = useRef({});
   const lastRoomCommandSeqRef = useRef(-1);
   const apiKey = import.meta.env.VITE_YOUTUBE_API_KEY;
@@ -264,6 +265,30 @@ function sendYouTubeCommand(command) {
   if (command === 'pauseVideo') player.pauseVideo?.();
 }
 
+// Mirror what the YouTube player is really doing. Runs on player events and on the
+// timer below, because a reloaded iframe stops sending events. Uses only refs and setters.
+function syncWithPlayer(state, player) {
+  const states = window.YT?.PlayerState;
+  if (!states || state === undefined || state === states.BUFFERING) return;
+  const video = player?.getVideoData?.();
+  const seen = `${state}:${video?.video_id || ''}`;
+  if (seen === lastPlayerSeenRef.current) return;
+  lastPlayerSeenRef.current = seen;
+  setAudible(state === states.PLAYING);
+  if (state === states.PAUSED || state === states.ENDED) setPlaying(false);
+  if (state !== states.PLAYING) return;
+  setPlaying(true);
+  setNeedsUserPlay(false);
+  setPlayerError('');
+  // A different song was started from inside the YouTube dock: show that one.
+  const id = video?.video_id;
+  if (id && id !== lastLoadedVideoRef.current) {
+    lastLoadedVideoRef.current = id;
+    setCurrent(demoTracks.find(track => track.id === id)
+      || { id, title: video.title || 'YouTube song', artist: video.author || '', duration: 'YouTube' });
+  }
+}
+
 // Load YouTube's official IFrame Player API and create one player per device.
 useEffect(() => {
   if (!session) return;
@@ -286,16 +311,7 @@ useEffect(() => {
           // Load a preview only. Mobile browsers require a fresh tap to start audio.
           if (current?.id) event.target.cueVideoById({ videoId: current.id, startSeconds: Math.max(0, Number(playbackPosition) || 0) });
         },
-        onStateChange: (event) => {
-          // Buffering keeps the previous value so seeks don't flicker the button.
-          if (event.data !== window.YT.PlayerState.BUFFERING) setAudible(event.data === window.YT.PlayerState.PLAYING);
-          if (event.data === window.YT.PlayerState.PLAYING) {
-            setPlaying(true);
-            setNeedsUserPlay(false);
-            setPlayerError('');
-          }
-          if (event.data === window.YT.PlayerState.PAUSED || event.data === window.YT.PlayerState.ENDED) setPlaying(false);
-        },
+        onStateChange: (event) => syncWithPlayer(event.data, event.target),
         onError: (event) => {
           const messages = {
             2: 'This YouTube video ID is invalid.',
@@ -335,6 +351,7 @@ useEffect(() => {
     youtubePlayerRef.current?.destroy?.();
     youtubePlayerRef.current = null;
     lastLoadedVideoRef.current = null;
+    lastPlayerSeenRef.current = '';
     setPlayerReady(false);
   };
 }, [Boolean(session)]);
@@ -389,6 +406,7 @@ useEffect(() => {
     const player = youtubePlayerRef.current;
     if (player?.getCurrentTime) setCurrentTime(player.getCurrentTime() || 0);
     if (player?.getDuration) setTrackDuration(player.getDuration() || 0);
+    if (player?.getPlayerState) syncWithPlayer(player.getPlayerState(), player);
   }, 500);
   return () => window.clearInterval(timer);
 }, []);

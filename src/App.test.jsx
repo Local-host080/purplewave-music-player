@@ -50,4 +50,32 @@ describe('play button', () => {
     act(() => events.onStateChange({ data: 1 }));
     expect(button().querySelector('.lucide-pause')).not.toBeNull();
   });
+
+  it('follows the dock when it changes song or pauses without sending events', async () => {
+    let events;
+    let state = -1;
+    let video = { video_id: 'JGwWNGJdvx8' };
+    const player = { setVolume() {}, cueVideoById() {}, loadVideoById: vi.fn(), playVideo() {}, pauseVideo() {}, destroy() {},
+      getPlayerState: () => state, getVideoData: () => video };
+    window.YT = {
+      PlayerState: { UNSTARTED: -1, ENDED: 0, PLAYING: 1, PAUSED: 2, BUFFERING: 3, CUED: 5 },
+      Player: function Player(_id, options) { events = options.events; return player; },
+    };
+    vi.stubGlobal('fetch', async () => ({ ok: true }));
+
+    const { container } = render(<App />);
+    await waitFor(() => expect(events).toBeDefined());
+    act(() => events.onReady({ target: player }));
+    const title = () => container.querySelector('.player-track strong').textContent;
+    const icon = name => container.querySelector(`.player-bar .play-button .lucide-${name}`);
+
+    state = 1;
+    video = { video_id: 'abc123', title: 'Perfect', author: 'Ed Sheeran' };
+    await waitFor(() => expect(title()).toBe('Perfect'), { timeout: 2000 });
+    expect(icon('pause')).not.toBeNull();
+    expect(player.loadVideoById).not.toHaveBeenCalled();
+
+    state = 2;
+    await waitFor(() => expect(icon('play')).not.toBeNull(), { timeout: 2000 });
+  });
 });
