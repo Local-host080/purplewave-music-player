@@ -77,6 +77,7 @@ const [loginError, setLoginError] = useState('');
   const [playerExpanded, setPlayerExpanded] = useState(false);
   useBackToClose(playerExpanded, () => setPlayerExpanded(false));
   const [toast, setToast] = useState('');
+  const [playlistTrack, setPlaylistTrack] = useState(null);
   const [roomStatus, setRoomStatus] = useState('Connecting room...');
   const [roomReady, setRoomReady] = useState(false);
   const [playbackMode, setPlaybackMode] = useState('together');
@@ -576,6 +577,7 @@ const handleLogin = async (e) => {
   });
 
   if (error) setLoginError(error.message);
+  else setLoginPassword('');
 };
 
 const handleLogout = async () => {
@@ -748,13 +750,16 @@ useEffect(() => {
   useEffect(() => {
     const onKey = e => {
       if (e.target.matches('input')) return;
-      if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+      if (e.code === 'Space') { if (e.target.closest?.('button, a, select')) return; e.preventDefault(); togglePlay(); }
       if (e.code === 'ArrowRight') nextTrack();
       if (e.code === 'ArrowLeft') previousTrack();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
+
+  // A short screen is left scrolled down to the Sign in button; open the app at the top.
+  useEffect(() => { if (session?.user?.id) window.scrollTo?.(0, 0); }, [session?.user?.id]);
 
   useEffect(() => {
     if (!current) return;
@@ -885,7 +890,7 @@ useEffect(() => {
   // Only the member who issued the latest room command advances the shared
   // queue. Duplicate YouTube ENDED events for the same room command are ignored.
   handleTrackEndedRef.current = (player) => {
-    if (playbackMode === 'personal') { nextTrack(); return; }
+    if (playbackMode === 'personal') { repeat ? playTrack(current) : nextTrack(); return; }
     if (!session?.user?.id || !roomReady) return;
     if (roomControllerIdRef.current !== session.user.id) return;
     const command = roomPlaybackCommandRef.current;
@@ -900,13 +905,13 @@ useEffect(() => {
     if (endedTransitionRef.current.size > 100) {
       endedTransitionRef.current.delete(endedTransitionRef.current.values().next().value);
     }
-    nextTrack();
+    repeat ? playTrack(current) : nextTrack();
   };
   function previousTrack() {
     diagnosticsRef.current?.record('playback', 'previous-request', { videoId: current?.id || null, mode: playbackMode, playing });
     const source = queue.length ? queue : tracks;
     const index = source.findIndex(t => t.id === current?.id);
-    playTrack(source[(index - 1 + source.length) % source.length] || tracks[0]);
+    playTrack(source[index < 0 ? source.length - 1 : (index - 1 + source.length) % source.length]);
   }
   async function toggleLike(track) {
     if (!session?.user?.id) return;
@@ -922,6 +927,12 @@ useEffect(() => {
   function addToQueue(track) {
     setQueue(prev => [...prev.filter(t => t.id !== track.id), track]);
     setToast('Added to queue');
+  }
+  function addToPlaylist(playlistId, track) {
+    setPlaylists(prev => prev.map(p => p.id !== playlistId || p.ids.includes(track.id) ? p
+      : { ...p, ids: [...p.ids, track.id], tracks: [...(p.tracks || []), track] }));
+    setPlaylistTrack(null);
+    setToast('Added to playlist');
   }
   async function searchYouTube(e) {
     e?.preventDefault();
@@ -951,13 +962,14 @@ useEffect(() => {
   const TrackRow = ({ track, index }) => (
     <div className={`track-row ${current?.id === track.id ? 'selected' : ''}`} key={track.id}>
       <div className="track-index" onClick={() => playTrack(track)}>{current?.id === track.id && playbackDisplay.showPause ? <span className="playing-bars">▮▮</span> : index + 1}</div>
-      <button className="track-art" onClick={() => playTrack(track)}><img src={track.thumbnail || thumb(track.id)} alt="" /></button>
+      <button className="track-art" aria-label={`Play ${track.title}`} onClick={() => playTrack(track)}><img src={track.thumbnail || thumb(track.id)} alt="" /></button>
       <button className="track-name" onClick={() => playTrack(track)}>
         <strong>{track.title}</strong><span>{track.artist}</span>
       </button>
       <span className="track-duration">{track.duration}</span>
       <button className={`icon-button like-button ${liked.some(t => t.id === track.id) ? 'liked' : ''}`} aria-label="Like song" onClick={() => toggleLike(track)}><Heart size={17} fill={liked.some(t => t.id === track.id) ? 'currentColor' : 'none'} /></button>
-      <button className="icon-button" aria-label="Add to queue" onClick={() => addToQueue(track)}><MoreHorizontal size={19} /></button>
+      <button className="icon-button" aria-label="Add to queue" title="Add to queue" onClick={() => addToQueue(track)}><MoreHorizontal size={19} /></button>
+      <button className="icon-button" aria-label="Add to playlist" title="Add to playlist" onClick={() => setPlaylistTrack(track)}><Plus size={18} /></button>
     </div>
   );
 if (!session) {
@@ -995,8 +1007,8 @@ if (!session) {
         </nav>
         <div className="side-label collection-label">YOUR COLLECTION</div>
         <nav>
-          <button className={`nav-link ${activeView === 'Liked Songs' ? 'active' : ''}`} onClick={() => setActiveView('Liked Songs')}><Heart size={19}/>Liked Songs</button>
-          <button className={`nav-link ${activeView === 'Recently Played' ? 'active' : ''}`} onClick={() => setActiveView('Recently Played')}><Clock3 size={19}/>Recently Played</button>
+          <button className={`nav-link ${activeView === 'Liked Songs' ? 'active' : ''}`} onClick={() => { setActiveView('Liked Songs'); setMobileNav(false); }}><Heart size={19}/>Liked Songs</button>
+          <button className={`nav-link ${activeView === 'Recently Played' ? 'active' : ''}`} onClick={() => { setActiveView('Recently Played'); setMobileNav(false); }}><Clock3 size={19}/>Recently Played</button>
         </nav>
         <div className="playlist-heading"><span>PLAYLISTS</span><button className="icon-button" aria-label="Create playlist" title="Create playlist" onClick={() => { const name = prompt('Name your playlist'); if (name?.trim()) setPlaylists(p => [...p, { id: crypto.randomUUID(), name: name.trim(), ids: [] }]); }}><Plus size={18}/></button></div>
         <nav className="playlist-nav">
@@ -1007,7 +1019,7 @@ if (!session) {
 
       <main className="main-area">
         <header className="topbar">
-          <button className="icon-button mobile-menu" onClick={() => setMobileNav(true)}><Menu/></button>
+          <button className="icon-button mobile-menu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><Menu/></button>
           <div className="top-greeting"><span>YOUR PERSONAL MUSIC SPACE</span><strong>Good vibes, on repeat.</strong></div>
           <form className="search-box" onSubmit={searchYouTube}><Search size={18}/><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search songs, artists, albums..." /><button type="submit" disabled={searching}>{searching ? '...' : 'Search'}</button></form>
           <span style={{ fontSize: '11px', color: roomReady ? '#a77bff' : '#9c94ac', whiteSpace: 'nowrap' }}>{playbackMode === 'personal' ? 'Personal playback' : roomStatus}</span>
@@ -1036,33 +1048,38 @@ if (!session) {
             <section className="section-block"><div className="section-heading"><div><span className="eyebrow">A LITTLE MORE YOU</span><h2>Popular right now</h2></div></div><div className="track-list">{tracks.slice(4).map((t, i) => <TrackRow track={t} index={i + 4} key={t.id}/>)}</div></section>
           </> : activeView === 'Explore' ? <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">DISCOVER SOMETHING NEW</span><h2>Explore music</h2></div></div><p className="explore-intro">A handpicked mix to get you started. Search above to find more on YouTube.</p><div className="track-list">{tracks.map((t, i) => <TrackRow track={t} index={i} key={t.id}/>)}</div></section> : activeView === 'Search' ? <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">FIND YOUR NEXT FAVORITE</span><h2>Search results</h2></div></div>{error && <div className="notice" role="status"><Youtube size={17}/>{error}</div>}{searching ? <div className="empty-state" role="status">Searching YouTube...</div> : results.length ? <div className="track-list">{results.map((t, i) => <TrackRow track={t} index={i} key={t.id}/>)}</div> : <div className="empty-state"><Search size={32}/><strong>{hasSearched && !error ? 'No results found' : hasSearched ? 'Search unavailable' : 'What do you want to hear?'}</strong><span>{hasSearched && !error ? 'Try another song, artist, or album.' : hasSearched ? 'Search could not be completed. Try again later.' : 'Search for a song, artist, or album above.'}</span></div>}</section> :
             <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">YOUR MUSIC, YOUR WAY</span><h2>{activeView.startsWith('playlist:') ? playlists.find(p => `playlist:${p.id}` === activeView)?.name : activeView}</h2></div></div>
-              {activeView.startsWith('playlist:') ? (() => { const p = playlists.find(x => `playlist:${x.id}` === activeView); const items = p?.ids.map(id => [...tracks, ...liked, ...recent].find(t => t.id === id)).filter(Boolean) || []; return items.length ? <div className="track-list">{items.map((t,i)=><TrackRow track={t} index={i} key={t.id}/>)}</div> : <div className="empty-state"><ListMusic size={32}/><strong>This playlist is ready for a soundtrack.</strong><span>Add songs to it from the queue menu.</span></div>; })() :
+              {activeView.startsWith('playlist:') ? (() => { const p = playlists.find(x => `playlist:${x.id}` === activeView); const items = p?.ids.map(id => [...(p.tracks || []), ...tracks, ...liked, ...recent].find(t => t.id === id)).filter(Boolean) || []; return items.length ? <div className="track-list">{items.map((t,i)=><TrackRow track={t} index={i} key={t.id}/>)}</div> : <div className="empty-state"><ListMusic size={32}/><strong>This playlist is ready for a soundtrack.</strong><span>Use the add-to-playlist button on any song.</span></div>; })() :
               visibleTracks.length ? <div className="track-list">{visibleTracks.map((t,i)=><TrackRow track={t} index={i} key={t.id}/>)}</div> : <div className="empty-state"><Music2 size={32}/><strong>Nothing here just yet.</strong><span>Play a song or save one to build your collection.</span></div>}
             </section>}
           <footer>Made for listening <span>✦</span> PurpleWave</footer>
         </div>
       </main>
 
-      {queueOpen && <div className="queue-panel"><div className="queue-header"><strong>Up next</strong><button className="icon-button" onClick={() => setQueueOpen(false)}><X/></button></div><div className="now-playing-label">NOW PLAYING</div>{current && <div className="queue-current"><img src={thumb(current.id)} alt=""/><div><strong>{current.title}</strong><span>{current.artist}</span></div></div>}<div className="now-playing-label">NEXT IN QUEUE</div>{queue.filter(t => t.id !== current?.id).map(t=><button className="queue-item" key={t.id} onClick={() => playTrack(t)}><img src={thumb(t.id)} alt=""/><span>{t.title}<small>{t.artist}</small></span><Play size={15}/></button>)}</div>}
+      {queueOpen && <div className="queue-panel"><div className="queue-header"><strong>Up next</strong><button className="icon-button" aria-label="Close queue" onClick={() => setQueueOpen(false)}><X/></button></div><div className="now-playing-label">NOW PLAYING</div>{current && <div className="queue-current"><img src={thumb(current.id)} alt=""/><div><strong>{current.title}</strong><span>{current.artist}</span></div></div>}<div className="now-playing-label">NEXT IN QUEUE</div>{queue.filter(t => t.id !== current?.id).map(t=><button className="queue-item" key={t.id} onClick={() => playTrack(t)}><img src={thumb(t.id)} alt=""/><span>{t.title}<small>{t.artist}</small></span><Play size={15}/></button>)}</div>}
 
       <YoutubeDock dock={youtubeDock} setDock={setYoutubeDock} mode={videoDisplayMode} setMode={setVideoDisplayMode} activeView={activeView} playerExpanded={playerExpanded} playerRef={playerRef} playerError={playerError} current={current} needsUserPlay={needsUserPlay} playing={playing} startRemotePlayback={startRemotePlayback} pointerDiagnostics={pointerDiagnosticsRef.current} diagnostics={diagnosticsRef.current} />
 
       <div className={`player-bar ${playerExpanded ? 'expanded' : ''}`}>
-        <div className="player-track" onClick={() => setPlayerExpanded(v => !v)}><img src={current ? thumb(current.id) : ''} alt=""/><div><strong>{current?.title || 'Choose a track'}</strong><span>{current?.artist || 'Your music is waiting'}</span></div><button className={`icon-button like-button ${liked.some(t => t.id === current?.id) ? 'liked' : ''}`} onClick={e => { e.stopPropagation(); current && toggleLike(current); }}><Heart size={18} fill={liked.some(t => t.id === current?.id) ? 'currentColor' : 'none'}/></button></div>
-        <div className="player-controls"><div className="control-buttons"><button className={`icon-button ${shuffle ? 'control-active' : ''}`} onClick={() => setShuffle(v => !v)}><Shuffle size={16}/></button><button className="icon-button" onClick={previousTrack}><SkipBack size={19} fill="currentColor"/></button><button className="play-button" onClick={togglePlay}>{playbackDisplay.showPause ? <Pause size={19} fill="currentColor"/> : <Play size={19} fill="currentColor"/>}</button><button className="icon-button" onClick={nextTrack}><SkipForward size={19} fill="currentColor"/></button><button className={`icon-button ${repeat ? 'control-active' : ''}`} onClick={() => setRepeat(v => !v)}><Repeat size={16}/></button></div><div className="progress-line"><span>{formatTime(currentTime)}</span><input className="seek-slider" aria-label="Seek song" type="range" min="0" max={Math.max(1, trackDuration || parseDuration(current?.duration) || 1)} step="1" value={Math.min(currentTime, Math.max(1, trackDuration || parseDuration(current?.duration) || 1))} onChange={e => seekToPosition(e.target.value)} onPointerUp={e => publishSeekPosition(e.currentTarget.value)} /><span>{formatTime(trackDuration || parseDuration(current?.duration))}</span></div></div>
-        <div className="player-extras"><button className={`icon-button ${queueOpen ? 'control-active' : ''}`} onClick={() => setQueueOpen(v => !v)}><ListMusic size={19}/></button><button className="icon-button" onClick={() => setMuted(v => !v)}>{muted ? <VolumeX size={18}/> : <Volume2 size={18}/>}</button><input aria-label="Volume" type="range" min="0" max="100" value={muted ? 0 : volume} onChange={e => { setVolume(Number(e.target.value)); setMuted(false); }}/><span className="youtube-mark"><Youtube size={18}/></span></div>
+        <div className="player-track" onClick={() => setPlayerExpanded(v => !v)}><img src={current ? thumb(current.id) : ''} alt=""/><div><strong>{current?.title || 'Choose a track'}</strong><span>{current?.artist || 'Your music is waiting'}</span></div><button className={`icon-button like-button ${liked.some(t => t.id === current?.id) ? 'liked' : ''}`} aria-label="Like current song" onClick={e => { e.stopPropagation(); current && toggleLike(current); }}><Heart size={18} fill={liked.some(t => t.id === current?.id) ? 'currentColor' : 'none'}/></button></div>
+        <div className="player-controls"><div className="control-buttons"><button className={`icon-button ${shuffle ? 'control-active' : ''}`} aria-label="Shuffle" aria-pressed={shuffle} onClick={() => setShuffle(v => !v)}><Shuffle size={16}/></button><button className="icon-button" aria-label="Previous" onClick={previousTrack}><SkipBack size={19} fill="currentColor"/></button><button className="play-button" aria-label={playbackDisplay.showPause ? 'Pause' : 'Play'} onClick={togglePlay}>{playbackDisplay.showPause ? <Pause size={19} fill="currentColor"/> : <Play size={19} fill="currentColor"/>}</button><button className="icon-button" aria-label="Next" onClick={nextTrack}><SkipForward size={19} fill="currentColor"/></button><button className={`icon-button ${repeat ? 'control-active' : ''}`} aria-label="Repeat" aria-pressed={repeat} onClick={() => setRepeat(v => !v)}><Repeat size={16}/></button></div><div className="progress-line"><span>{formatTime(currentTime)}</span><input className="seek-slider" aria-label="Seek song" type="range" min="0" max={Math.max(1, trackDuration || parseDuration(current?.duration) || 1)} step="1" value={Math.min(currentTime, Math.max(1, trackDuration || parseDuration(current?.duration) || 1))} onChange={e => seekToPosition(e.target.value)} onPointerUp={e => publishSeekPosition(e.currentTarget.value)} /><span>{formatTime(trackDuration || parseDuration(current?.duration))}</span></div></div>
+        <div className="player-extras"><button className={`icon-button ${queueOpen ? 'control-active' : ''}`} aria-label="Queue" onClick={() => setQueueOpen(v => !v)}><ListMusic size={19}/></button><button className="icon-button" aria-label={muted ? 'Unmute' : 'Mute'} onClick={() => setMuted(v => !v)}>{muted ? <VolumeX size={18}/> : <Volume2 size={18}/>}</button><input aria-label="Volume" type="range" min="0" max="100" value={muted ? 0 : volume} onChange={e => { setVolume(Number(e.target.value)); setMuted(false); }}/><span className="youtube-mark"><Youtube size={18}/></span></div>
       </div>
 
       {playerExpanded && <div className="mobile-player-overlay">
-        <button className="icon-button close-expanded" onClick={() => setPlayerExpanded(false)}><X/></button>
+        <button className="icon-button close-expanded" aria-label="Close Now Playing" onClick={() => setPlayerExpanded(false)}><X/></button>
+        <div className="expanded-actions">
+          <button className={`icon-button like-button ${liked.some(t => t.id === current?.id) ? 'liked' : ''}`} aria-label="Like current song" onClick={() => current && toggleLike(current)}><Heart size={18} fill={liked.some(t => t.id === current?.id) ? 'currentColor' : 'none'}/></button>
+          <button className={`icon-button ${queueOpen ? 'control-active' : ''}`} aria-label="Queue" onClick={() => setQueueOpen(v => !v)}><ListMusic size={18}/></button>
+        </div>
         <span className="eyebrow">NOW PLAYING</span>
         <img className="expanded-art" src={current ? thumb(current.id) : ''} alt=""/>
         <h2>{current?.title}</h2><p>{current?.artist}</p>
         <div className="expanded-progress"><span>{formatTime(currentTime)}</span><input className="seek-slider" aria-label="Seek song" type="range" min="0" max={Math.max(1, trackDuration || parseDuration(current?.duration) || 1)} step="1" value={Math.min(currentTime, Math.max(1, trackDuration || parseDuration(current?.duration) || 1))} onChange={e => seekToPosition(e.target.value)} onPointerUp={e => publishSeekPosition(e.currentTarget.value)}/><span>{formatTime(trackDuration || parseDuration(current?.duration))}</span></div>
-        <div className="expanded-controls"><button className={`icon-button ${shuffle ? 'control-active' : ''}`} onClick={() => setShuffle(v => !v)}><Shuffle/></button><button className="icon-button" onClick={previousTrack}><SkipBack/></button><button className="play-button" onClick={togglePlay}>{playbackDisplay.showPause ? <Pause fill="currentColor"/> : <Play fill="currentColor"/>}</button><button className="icon-button" onClick={nextTrack}><SkipForward/></button><button className={`icon-button ${repeat ? 'control-active' : ''}`} onClick={() => setRepeat(v => !v)}><Repeat/></button></div>
-        <div className="expanded-volume"><Volume2 size={17}/><input aria-label="Volume" type="range" min="0" max="100" value={muted ? 0 : volume} onChange={e => { setVolume(Number(e.target.value)); setMuted(false); }}/></div>
+        <div className="expanded-controls"><button className={`icon-button ${shuffle ? 'control-active' : ''}`} aria-label="Shuffle" aria-pressed={shuffle} onClick={() => setShuffle(v => !v)}><Shuffle/></button><button className="icon-button" aria-label="Previous" onClick={previousTrack}><SkipBack/></button><button className="play-button" aria-label={playbackDisplay.showPause ? 'Pause' : 'Play'} onClick={togglePlay}>{playbackDisplay.showPause ? <Pause fill="currentColor"/> : <Play fill="currentColor"/>}</button><button className="icon-button" aria-label="Next" onClick={nextTrack}><SkipForward/></button><button className={`icon-button ${repeat ? 'control-active' : ''}`} aria-label="Repeat" aria-pressed={repeat} onClick={() => setRepeat(v => !v)}><Repeat/></button></div>
+        <div className="expanded-volume"><button className="icon-button" aria-label={muted ? 'Unmute' : 'Mute'} onClick={() => setMuted(v => !v)}>{muted ? <VolumeX size={18}/> : <Volume2 size={18}/>}</button><input aria-label="Volume" type="range" min="0" max="100" value={muted ? 0 : volume} onChange={e => { setVolume(Number(e.target.value)); setMuted(false); }}/></div>
         <p className="embed-note">Use the visible YouTube player panel to watch the video or keep it compact.</p>
       </div>}
+      {playlistTrack && <div className="playlist-picker" role="dialog" aria-label="Add to playlist"><div className="queue-header"><strong>Add to playlist</strong><button className="icon-button" aria-label="Close playlist picker" onClick={() => setPlaylistTrack(null)}><X/></button></div>{playlists.map(p => <button className="nav-link" key={p.id} onClick={() => addToPlaylist(p.id, playlistTrack)}><ListMusic size={18}/>{p.name}</button>)}</div>}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

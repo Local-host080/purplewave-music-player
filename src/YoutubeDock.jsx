@@ -85,7 +85,7 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     const panel = panelRef.current;
     const rect = panel?.getBoundingClientRect();
     const next = getYoutubeDockKeyboardState(
-      dock,
+      { ...dock, left: dock.left ?? rect?.left ?? null, top: dock.top ?? rect?.top ?? null },
       event.key,
       { width: innerWidth, height: innerHeight },
       { width: panel?.offsetWidth || rect?.width || 252, height: panel?.offsetHeight || rect?.height || 170 },

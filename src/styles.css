@@ -1983,3 +1983,45 @@ footer { color: #82768f; padding-bottom: 22px; }
   box-shadow: 0 5px 0 rgba(197,166,245,.55);
   margin-bottom: 5px;
 }
+
+/* QA 2026-12-13 */
+.playlist-picker { position: fixed; z-index: 60; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(300px, calc(100vw - 32px)); max-height: 70vh; overflow-y: auto; padding: 14px; border-radius: 14px; border: 1px solid rgba(186,145,255,.28); background: #181222; box-shadow: 0 18px 50px #000c; }
+/* Panels the user opened sit above the floating video player. */
+.queue-panel { z-index: 45; }
+.expanded-volume .icon-button { flex: 0 0 auto; }
+.expanded-actions { position: absolute; top: calc(13px + env(safe-area-inset-top)); right: 18px; display: flex; gap: 8px; }
+@media (min-width: 761px) and (max-width: 1100px) {
+  .app-shell .player-bar { grid-template-columns: minmax(0, 1fr) auto auto !important; }
+}
+@media (min-width: 761px) and (max-width: 900px) {
+  .app-shell .player-extras input[type="range"] { width: 48px; }
+}
+.text-button { min-height: 26px; }
+.search-box input { min-height: 28px; }
+@media (max-width: 760px) {
+  .sidebar { z-index: 50; }
+  .app-shell .track-row { grid-template-columns: 20px 39px minmax(0,1fr) 28px 28px 28px; gap: 6px; }
+  .app-shell .track-row > .icon-button { grid-column: auto; display: grid; place-items: center; }
+  .app-shell .track-row > .icon-button:last-child { display: grid; }
+  .app-shell .expanded-volume { max-width: 300px; }
+}
+
+/* The drawer scrolls on short screens, so its last items (playlists) stay reachable. */
+@media (max-width: 760px), (max-height: 500px) {
+  .app-shell .sidebar { overflow-y: auto; padding-bottom: calc(24px + env(safe-area-inset-bottom)); }
+  .app-shell .sidebar-bottom { display: none; }
+  .app-shell .sidebar > * { flex-shrink: 0; }
+}
+/* Narrow desktop/tablet bar: keep the extras from overlapping the transport buttons. */
+@media (min-width: 761px) and (max-width: 1100px) {
+  .player-extras .youtube-mark { display: none; }
+  .player-extras { min-width: 0; }
+  .player-extras input[type="range"] { width: 56px; min-width: 0; }
+}
+/* YouTube asks for a player of at least 200x200. Applied where there is room (tablet and desktop). */
+@media (min-width: 761px) and (min-height: 501px) {
+  .app-shell:not([data-player-expanded="true"]) .youtube-player-panel.compact { width: 238px !important; }
+  .app-shell:not([data-player-expanded="true"]) .youtube-player-panel.compact .youtube-embed { height: 200px !important; aspect-ratio: auto !important; }
+}
+/* Landscape phones: keep the volume row centred, clear of the video column. */
+.app-shell[data-dock-layout="side"][data-player-expanded="true"] .mobile-player-overlay .expanded-volume { align-self: center !important; justify-self: center !important; margin-left: auto !important; margin-right: auto !important; }
