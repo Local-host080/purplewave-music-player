@@ -364,6 +364,22 @@ describe('YoutubeDock phone playback bar clearance', () => {
     expect(document.querySelector('.app-shell').style.getPropertyValue('--pw-dock-bar-clearance')).toBe('108px');
   });
 
+  it('anchors the Now Playing dock to the measured clearance without moving its top edge', async () => {
+    // jsdom does not apply this stylesheet, so guard the rule itself (#36: it used a fixed 96px,
+    // 4px inside the 100px phone bar). Both max-heights must subtract the same clearance.
+    const css = (await import('node:fs')).readFileSync('src/styles.css', 'utf8');
+    const rule = css.split('.app-shell[data-player-expanded="true"] .youtube-player-panel {')[1].split('}')[0];
+    const clearance = 'var(--pw-dock-bar-clearance, calc(96px + env(safe-area-inset-bottom)))';
+    expect(rule).toContain(`bottom: ${clearance} !important`);
+    expect(rule).toContain(`max-height: calc(var(--pw-expanded-dock-reserve, 310px) - ${clearance} - 16px) !important`);
+    const embed = css.split('.app-shell[data-player-expanded="true"] .youtube-player-panel .youtube-embed {')[1].split('}')[0];
+    expect(embed).toContain(`max-height: calc(var(--pw-expanded-dock-reserve, 310px) - ${clearance} - 70px) !important`);
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 812 });
+    render(<Harness view="Explore" expanded initial={{ left: null, top: null, hidden: false, side: 'right' }} />);
+    expect(document.querySelector('.app-shell').style.getPropertyValue('--pw-dock-bar-clearance')).toBe('120px');
+  });
+
   it('keeps the desktop clearance at the rendered 88px bar plus 20px', async () => {
     barHeight = 88;
     render(<Harness view="Explore" />);
