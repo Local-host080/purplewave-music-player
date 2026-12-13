@@ -5,6 +5,7 @@ import { resolveYoutubePlaybackEvent, getPlaybackDisplayState, AUTOPLAY_CONFIRM_
 import { claimRoomEndedEvent, checkRoom, nextRoomRetryDelay, ROOM_STATUS_TEXT } from './togetherMode.js';
 import { createYouTubeProvider } from './providers/youtubeProvider.js';
 import YoutubeDock from './YoutubeDock.jsx';
+import DemoSources from './DemoSources.jsx';
 import { useBackToClose } from './useBackToClose.js';
 
 import { createDiagnostics, createPointerDiagnostics, detectBrowser, installBrowserDiagnostics, attachDiagnosticsDownload, shouldEnableDiagnostics } from './diagnostics.js';
@@ -116,6 +117,8 @@ const [loginError, setLoginError] = useState('');
   const localDiagnosticsOptIn = import.meta.env.DEV && import.meta.env.VITE_PW_DIAGNOSTICS === '1';
   const isVercelPreview = import.meta.env.PROD && /\.vercel\.app$/i.test(window.location.hostname) && window.location.hostname !== 'purplewave-music-player.vercel.app';
   const previewDiagnosticsEnabled = shouldEnableDiagnostics({ isProduction: import.meta.env.PROD, hostname: window.location.hostname, search: window.location.search, localOptIn: localDiagnosticsOptIn });
+  // Test panel only: local development and Git branch previews, never the live sites.
+  const demoSourcesEnabled = import.meta.env.DEV || (isVercelPreview && window.location.hostname.includes('-git-'));
   if (previewDiagnosticsEnabled && !diagnosticsRef.current) {
     const browser = detectBrowser(navigator.userAgent, navigator);
     const gitRef = import.meta.env.VITE_GIT_COMMIT_REF;
@@ -807,6 +810,25 @@ useEffect(() => {
     publishRoomState(track, true, 'track');
     setQueue(prev => prev.length ? prev : tracks);
   }
+  function pauseForDemo() {
+    playbackIntentRef.current = false;
+    youtubePlayerRef.current?.pauseVideo?.();
+    setPlaying(false);
+  }
+  // Plays the current song and resolves only once the iframe reports PLAYING.
+  function playForDemo(signal) {
+    playTrack(current);
+    return new Promise(resolve => {
+      const timer = setInterval(() => {
+        const player = youtubePlayerRef.current;
+        const videoId = player?.getVideoData?.()?.video_id;
+        if (player?.getPlayerState?.() !== window.YT?.PlayerState?.PLAYING || (videoId && videoId !== current.id)) return;
+        clearInterval(timer);
+        resolve();
+      }, 250);
+      signal.addEventListener('abort', () => clearInterval(timer), { once: true });
+    });
+  }
   function togglePlay() {
     if (!current) return;
     // Desired state is already "playing" but the browser blocked the start: this tap starts it.
@@ -1034,6 +1056,7 @@ if (!session) {
           <div className="pw-setting-row"><div><strong>Share listening activity</strong><span>{shareActivity ? 'Allow PurpleWave to show your current song when listening presence is added.' : 'Keep your current song hidden from shared listening presence.'}</span></div><button className={`pw-toggle ${shareActivity ? 'on' : ''}`} role="switch" aria-checked={shareActivity} onClick={() => changeActivityPrivacy(!shareActivity)}><span/></button></div>
           <p className="pw-settings-note">Your favourites and listening history are stored in your own account. This privacy choice will be respected when shared listening presence is enabled.</p>
           {previewDiagnosticsEnabled && <div className="pw-setting-row"><div><strong>Preview diagnostics</strong><span>Session-only report. Export it to share QA evidence; no telemetry is uploaded automatically.</span></div><button ref={diagnosticsDownloadRef} className="sign-out-button" type="button">Export QA report</button></div>}
+          {demoSourcesEnabled && <DemoSources track={current} playing={playing} personal={playbackMode === 'personal'} pauseYouTube={pauseForDemo} playYouTube={playForDemo}/>}
         </section>}
 
         <div className="content-scroll">

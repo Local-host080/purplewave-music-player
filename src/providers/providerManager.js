@@ -105,5 +105,7 @@ export function createProviderManager({ providers, settings, now = () => Date.no
     throw error;
   }
 
-  return { play, activeProviderIds };
+  const cancel = () => current?.abort();
+
+  return { play, cancel, activeProviderIds };
 }

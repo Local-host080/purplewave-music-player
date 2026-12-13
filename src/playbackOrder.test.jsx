@@ -93,4 +93,15 @@ describe('playback order', () => {
     app.end();
     expect(app.title()).not.toBe(first);
   });
+
+  it('falls back from the broken demo source to the real player', async () => {
+    state.mode = 'personal';
+    const app = await open();
+    await waitFor(() => expect(app.container.textContent).toContain('Personal playback'));
+    const button = text => [...app.container.querySelectorAll('button')].find(b => b.textContent === text);
+    fireEvent.click(button('Settings'));
+    app.click('[aria-label="Break the demo source"]');
+    fireEvent.click(button('Play current song'));
+    await waitFor(() => expect(app.container.querySelector('.pw-demo-sources [role="status"]').textContent).toBe('Playing from YouTube.'));
+  });
 });
