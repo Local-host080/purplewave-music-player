@@ -1971,3 +1971,8 @@ footer { color: #82768f; padding-bottom: 22px; }
   .top-greeting { min-width: 0; }
   .search-box { flex: 1 1 260px; width: auto; }
 }
+
+/* Phones: keep the greeting readable; the status and account buttons wrap below it instead. */
+@media (max-width: 760px) {
+  .topbar .top-greeting { flex-basis: 150px; }
+}
