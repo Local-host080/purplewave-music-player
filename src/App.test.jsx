@@ -91,4 +91,26 @@ describe('play button', () => {
       expect(container.querySelector('.mobile-player-overlay')).not.toBeNull();
     }
   });
+
+  it('does not treat the brief pause while the next song loads as a real pause', async () => {
+    let events;
+    let video = { video_id: 'JGwWNGJdvx8' };
+    const player = { setVolume() {}, cueVideoById() {}, loadVideoById: vi.fn(), playVideo() {}, pauseVideo: vi.fn(), destroy() {},
+      getVideoData: () => video };
+    window.YT = {
+      PlayerState: { UNSTARTED: -1, ENDED: 0, PLAYING: 1, PAUSED: 2, BUFFERING: 3, CUED: 5 },
+      Player: function Player(_id, options) { events = options.events; return player; },
+    };
+    vi.stubGlobal('fetch', async () => ({ ok: true }));
+
+    const { container } = render(<App />);
+    await waitFor(() => expect(events).toBeDefined());
+    act(() => events.onReady({ target: player }));
+    act(() => events.onStateChange({ data: 1, target: player }));
+    fireEvent.click(container.querySelector('.player-bar .lucide-skip-forward').closest('button'));
+    video = { video_id: player.loadVideoById.mock.lastCall[0].videoId };
+    player.pauseVideo.mockClear();
+    act(() => events.onStateChange({ data: 2, target: player }));
+    expect(player.pauseVideo).not.toHaveBeenCalled();
+  });
 });

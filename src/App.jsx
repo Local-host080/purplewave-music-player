@@ -87,6 +87,7 @@ const [loginError, setLoginError] = useState('');
   const youtubePlayerRef = useRef(null);
   const lastLoadedVideoRef = useRef(null);
   const lastPlayerSeenRef = useRef('');
+  const playedVideoRef = useRef(null);
   const recoveryStateRef = useRef({});
   const lastRoomCommandSeqRef = useRef(-1);
   const apiKey = import.meta.env.VITE_YOUTUBE_API_KEY;
@@ -275,8 +276,11 @@ function syncWithPlayer(state, player) {
   if (seen === lastPlayerSeenRef.current) return;
   lastPlayerSeenRef.current = seen;
   setAudible(state === states.PLAYING);
-  if (state === states.PAUSED || state === states.ENDED) setPlaying(false);
+  // YouTube reports a brief pause while loading the next song. Only a song that has
+  // already played can be paused; obeying the other kind would stop it from starting.
+  if (state === states.ENDED || (state === states.PAUSED && video?.video_id === playedVideoRef.current)) setPlaying(false);
   if (state !== states.PLAYING) return;
+  playedVideoRef.current = video?.video_id;
   setPlaying(true);
   setNeedsUserPlay(false);
   setPlayerError('');
