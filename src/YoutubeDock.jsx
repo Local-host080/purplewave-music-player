@@ -2,11 +2,18 @@ import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { getYoutubeDockKeyboardState, isTypingTarget } from './youtubeDockKeyboard.js';
 
 /** Floating YouTube dock. Playback's iframe stays mounted across every dock transition. */
+// Landscape phones are too short to stack the dock above protected content, so the dock gets its own
+// right-hand column and the page and Now Playing overlay are padded away from it (#36).
+export const isSideDockLayout = (width = innerWidth, height = innerHeight) => height <= 500 && width > height;
 export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, playerExpanded, playerRef, playerError, current, needsUserPlay, playing, startRemotePlayback, pointerDiagnostics, diagnostics }) {
   const panelRef = useRef(null);
   const dragRef = useRef(null);
+  // Set when a pointer drag commits, so the click the browser fires on release does not undo it.
+  const suppressClickRef = useRef(false);
   const layoutStateRef = useRef({ mode, activeView, playerExpanded });
   layoutStateRef.current = { mode, activeView, playerExpanded };
+  const dockStateRef = useRef(dock);
+  dockStateRef.current = dock;
 
   // Space kept between the dock and the bottom playback bar, measured from the rendered bar so a
   // taller phone bar (or one that changes height) is always cleared, plus the bottom safe-area inset.
@@ -25,37 +32,48 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     const shell = panel?.closest('.app-shell');
     const topbar = shell?.querySelector('.topbar');
     const minLeft = 8 + inset('--pw-safe-left');
-    let minTop = 8 + inset('--pw-safe-top');
+    const minTop = 8 + inset('--pw-safe-top');
     const maxLeft = Math.max(minLeft, innerWidth - width - 8 - inset('--pw-safe-right'));
-    const barClearance = playbackBarClearance(shell, inset('--pw-safe-bottom'));
-    let maxTop = Math.max(minTop, innerHeight - height - barClearance);
-    if (shell?.dataset.view === 'Home' && shell.dataset.playerExpanded !== 'true') {
-      const headerBottom = topbar?.getBoundingClientRect().bottom || topbar?.offsetHeight || 105;
-      const zoneHeight = parseFloat(shell.style.getPropertyValue('--pw-home-dock-zone')) || (layoutStateRef.current.mode === 'watch' ? 270 : 178);
-      minTop = headerBottom + inset('--pw-safe-top') + 8;
-      maxTop = Math.max(minTop, headerBottom + zoneHeight - height - 8);
-    } else if (shell?.dataset.playerExpanded === 'true') {
-      const reserved = parseFloat(shell.style.getPropertyValue('--pw-expanded-dock-reserve')) || 320;
-      minTop = Math.max(minTop, innerHeight - reserved);
-      maxTop = Math.max(minTop, innerHeight - height - barClearance);
-    }
+    // The dock may sit anywhere on screen. Only the playback bar is kept clear, and Now Playing covers that.
+    const barClearance = shell?.dataset.playerExpanded === 'true' ? 8 + inset('--pw-safe-bottom') : playbackBarClearance(shell, inset('--pw-safe-bottom'));
+    const maxTop = Math.max(minTop, innerHeight - height - barClearance);
     return { left: Math.max(minLeft, Math.min(maxLeft, left)), top: Math.max(minTop, Math.min(maxTop, top)) };
   };
 
   const syncLayoutVariables = () => {
     const shell = panelRef.current?.closest('.app-shell');
     if (!shell) return;
-    const topbar = shell.querySelector('.topbar');
     const css = getComputedStyle(document.documentElement);
-    const safeTop = Math.max(0, parseFloat(css.getPropertyValue('--pw-safe-top')) || 0);
-    const headerBottom = topbar?.getBoundingClientRect().bottom || topbar?.offsetHeight || 105;
-    const compactZone = 202;
-    const watchZone = innerWidth <= 760 ? 244 : 272;
-    shell.style.setProperty('--pw-home-dock-top', `${headerBottom + safeTop + 8}px`);
-    shell.style.setProperty('--pw-home-dock-zone', `${layoutStateRef.current.mode === 'watch' ? watchZone : compactZone}px`);
-    shell.style.setProperty('--pw-expanded-dock-reserve', `${innerWidth <= 760 ? 300 : 310}px`);
+    const cap = innerWidth <= 760 ? 300 : 310;
+    shell.style.setProperty('--pw-expanded-dock-cap', `${cap}px`);
     const safeBottom = Math.max(0, parseFloat(css.getPropertyValue('--pw-safe-bottom')) || 0);
-    shell.style.setProperty('--pw-dock-bar-clearance', `${playbackBarClearance(shell, safeBottom)}px`);
+    const clearance = playbackBarClearance(shell, safeBottom);
+    shell.style.setProperty('--pw-dock-bar-clearance', `${clearance}px`);
+    shell.dataset.dockLayout = isSideDockLayout() ? 'side' : 'stack';
+    const panel = panelRef.current;
+    const visible = !dockStateRef.current.hidden;
+    // Page space is kept only for a dock still in its default place. One the user has placed floats over the page.
+    const reserving = visible && dockStateRef.current.requestedLeft == null;
+    // Now Playing keeps only the space the dock really occupies (bar clearance + measured dock height),
+    // so the artwork gets everything else. The cap still bounds the dock's own max-height, which keeps
+    // this measurement from feeding back into itself.
+    const dockHeight = panel.offsetHeight || panel.getBoundingClientRect().height;
+    shell.style.setProperty('--pw-expanded-dock-reserve', `${!reserving ? clearance + 8 : dockHeight ? Math.min(cap + safeBottom, Math.ceil(clearance + dockHeight + 12)) : cap + safeBottom}px`);
+    const rect = panel.getBoundingClientRect();
+    shell.style.setProperty('--pw-dock-side-reserve', `${reserving ? Math.ceil(panel.offsetWidth || rect.width) + 16 : 0}px`);
+    shell.style.setProperty('--pw-dock-scroll-reserve', `${reserving && rect.height > 0 ? Math.max(0, Math.ceil(innerHeight - rect.top)) + 8 : 0}px`);
+  };
+
+  // Clamp the position the user chose (requestedLeft/Top) to the current layout. Clamping from the
+  // last clamped value ratcheted: a header that was briefly taller at load pushed the saved top down for
+  // good. A side-column layout also places a dock that has never been moved, as that column has no CSS anchor.
+  const reclampDock = prev => {
+    if (prev.hidden) return prev;
+    if (prev.left === null || prev.top === null) {
+      return isSideDockLayout() ? { ...prev, ...clamp(innerWidth, innerHeight) } : prev;
+    }
+    const next = clamp(prev.requestedLeft ?? prev.left, prev.requestedTop ?? prev.top);
+    return next.left === prev.left && next.top === prev.top ? prev : { ...prev, ...next };
   };
 
   const handleKeyDown = event => {
@@ -67,23 +85,22 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     const panel = panelRef.current;
     const rect = panel?.getBoundingClientRect();
     const next = getYoutubeDockKeyboardState(
-      dock,
+      { ...dock, left: dock.left ?? rect?.left ?? null, top: dock.top ?? rect?.top ?? null },
       event.key,
       { width: innerWidth, height: innerHeight },
       { width: panel?.offsetWidth || rect?.width || 252, height: panel?.offsetHeight || rect?.height || 170 },
       event.shiftKey
     );
-    if (next) setDock(next);
+    if (next) setDock(next.left !== null && next.top !== null ? { ...next, requestedLeft: next.left, requestedTop: next.top } : next);
   };
 
   useLayoutEffect(() => {
     syncLayoutVariables();
-    setDock(prev => {
-      if (prev.hidden || prev.left === null || prev.top === null) return prev;
-      const next = clamp(prev.left, prev.top);
-      return next.left === prev.left && next.top === prev.top ? prev : { ...prev, ...next };
-    });
+    setDock(reclampDock);
   }, [mode, activeView, playerExpanded]);
+
+  // The scroll and side reserves follow the dock's rendered position.
+  useLayoutEffect(() => { if (!dragRef.current) syncLayoutVariables(); }, [dock.left, dock.top, dock.requestedLeft, dock.hidden]);
 
   useEffect(() => { try { localStorage.setItem('pw-youtube-dock-v1', JSON.stringify(dock)); } catch {} }, [dock]);
 
@@ -137,7 +154,8 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
       drag.panel.style.setProperty('--pw-dock-top', `${position.top}px`);
       const side = swipeAway ? (dx < 0 ? 'left' : 'right') : position.left + width / 2 < innerWidth / 2 ? 'left' : 'right';
       diagnostics?.record('dock', cancelled ? 'drag-cancel' : swipeAway ? 'swipe-away' : 'drag-commit', { ...position, side, hidden: swipeAway, cancelled, mode });
-      setDock(prev => ({ ...prev, ...position, hidden: swipeAway, side }));
+      setDock(prev => ({ ...prev, ...position, requestedLeft: position.left, requestedTop: position.top, hidden: swipeAway, side }));
+      if (!cancelled) suppressClickRef.current = true;
     } else if (drag.hiddenAtStart) setDock(prev => ({ ...prev, hidden: false }));
     cleanup(drag);
   };
@@ -161,6 +179,7 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
   const begin = event => {
     if (dragRef.current || (event.button !== undefined && event.button !== 0)) return;
     event.preventDefault();
+    suppressClickRef.current = false;
     const panel = panelRef.current;
     const rect = panel.getBoundingClientRect();
     const width = panel.offsetWidth || 252;
@@ -192,13 +211,14 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
   };
 
   useEffect(() => {
-    const reclamp = () => {
+    const reclamp = event => {
+      if (dragRef.current) return;
+      // A viewport that shrinks while a text field has focus is the on-screen keyboard (layout-resizing
+      // browsers). Clamping into the shortened viewport pushed the dock up over the search box being typed
+      // in; leave it where it is (behind the keyboard at worst) and reclamp once the field loses focus.
+      if (event?.type !== 'orientationchange' && isTypingTarget(document.activeElement)) return;
       syncLayoutVariables();
-      setDock(prev => {
-      if (prev.hidden || prev.left === null || prev.top === null) return prev;
-      const next = clamp(prev.left, prev.top);
-      return next.left === prev.left && next.top === prev.top ? prev : { ...prev, ...next };
-      });
+      setDock(reclampDock);
     };
     window.addEventListener('resize', reclamp);
     window.addEventListener('orientationchange', reclamp);
@@ -209,6 +229,9 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     if (observer && topbar) observer.observe(topbar);
     const playbackBar = panelRef.current?.closest('.app-shell')?.querySelector('.player-bar');
     if (observer && playbackBar) observer.observe(playbackBar);
+    // Opening or closing the settings panel moves the page content without resizing the topbar.
+    const mainArea = panelRef.current?.closest('.app-shell')?.querySelector('.main-area');
+    if (observer && mainArea) observer.observe(mainArea);
     return () => {
       window.removeEventListener('resize', reclamp);
       window.removeEventListener('orientationchange', reclamp);
@@ -219,7 +242,12 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
   }, []);
 
   return <section ref={panelRef} id="youtube-player-panel" className={`youtube-player-panel ${mode} ${dock.left !== null && dock.top !== null ? 'has-custom-position' : ''} ${dock.hidden ? `dock-hidden dock-hidden-${dock.side}` : ''}`} aria-label="YouTube player" style={dock.left !== null && dock.top !== null ? { left: `${dock.left}px`, top: `${dock.top}px`, right: 'auto', bottom: 'auto', '--pw-dock-left': `${dock.left}px`, '--pw-dock-top': `${dock.top}px` } : undefined}>
-    <div className="youtube-player-heading"><button type="button" className={`youtube-dock-handle ${dock.hidden ? 'is-edge-handle' : ''}`} aria-label={dock.hidden ? 'Bring YouTube player back' : 'Drag YouTube player'} title={dock.hidden ? 'Drag to bring player back' : 'Drag to move player'} aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight H" aria-controls="youtube-player-panel" aria-expanded={!dock.hidden} aria-describedby="youtube-dock-help" onPointerDown={begin} onKeyDown={handleKeyDown} onClick={() => { if (dock.hidden) { diagnostics?.record('dock', 'restore-click', { side: dock.side, mode }); setDock(prev => ({ ...prev, hidden: false })); } }}><span /></button><div className="youtube-view-switch"><button className={mode === 'compact' ? 'active' : ''} onClick={() => { diagnostics?.record('dock', 'mode-change', { from: mode, to: 'compact' }); setMode('compact'); }}>Compact</button><button className={mode === 'watch' ? 'active' : ''} onClick={() => { diagnostics?.record('dock', 'mode-change', { from: mode, to: 'watch' }); setMode('watch'); }}>Watch video</button></div></div>
+    <div className="youtube-player-heading"><button type="button" className={`youtube-dock-handle ${dock.hidden ? 'is-edge-handle' : ''}`} aria-label={dock.hidden ? 'Bring YouTube player back' : 'Drag YouTube player'} title={dock.hidden ? 'Drag to bring player back' : 'Drag to move player'} aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight H" aria-controls="youtube-player-panel" aria-expanded={!dock.hidden} aria-describedby="youtube-dock-help" onPointerDown={begin} onKeyDown={handleKeyDown} onClick={event => {
+      // Swallow only the pointer click that ends a drag; keyboard clicks (detail 0) always restore.
+      const afterDrag = suppressClickRef.current && event.detail > 0;
+      suppressClickRef.current = false;
+      if (afterDrag) return;
+      if (dock.hidden) { diagnostics?.record('dock', 'restore-click', { side: dock.side, mode }); setDock(prev => ({ ...prev, hidden: false })); } }}><span /></button><div className="youtube-view-switch"><button className={mode === 'compact' ? 'active' : ''} onClick={() => { diagnostics?.record('dock', 'mode-change', { from: mode, to: 'compact' }); setMode('compact'); }}>Compact</button><button className={mode === 'watch' ? 'active' : ''} onClick={() => { diagnostics?.record('dock', 'mode-change', { from: mode, to: 'watch' }); setMode('watch'); }}>Watch video</button></div></div>
     <span id="youtube-dock-help" className="pw-visually-hidden">With this handle focused, use arrow keys to move the player 40 pixels. Press Shift and Left or Right to dock it to that edge. Press H to hide it. Focus the edge handle and press Enter or Space to restore it.</span>
     <div className="youtube-embed" aria-label="Official YouTube video player"><div ref={playerRef} id="purplewave-youtube-player" /></div>
     {playerError && <div className="youtube-player-message error" role="status"><span>{playerError}</span>{current?.id && <a href={`https://www.youtube.com/watch?v=${encodeURIComponent(current.id)}`} target="_blank" rel="noreferrer">Open in YouTube</a>}</div>}

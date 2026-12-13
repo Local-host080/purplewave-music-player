@@ -5,6 +5,9 @@ import {
   claimRoomEndedEvent,
   createRoomCommandQueue,
   isCurrentRoomAcknowledgement,
+  checkRoom,
+  nextRoomRetryDelay,
+  ROOM_CHECK_RETRY_DELAYS_MS,
 } from '../src/togetherMode.js';
 
 test('duplicate ENDED callbacks for one room command claim advancement once', () => {
@@ -78,4 +81,40 @@ test('Personal Mode ignores Together room updates', () => {
     mode: 'personal', incomingSeq: 20, lastSeenSeq: 19,
     lastAppliedPlaybackSeq: 19, hasPendingLocalPlayback: false,
   }), { accept: false, applyPlayback: false });
+});
+
+// Deterministic fake timers: the timeout fires only when the test says so.
+function fakeTimers() {
+  const pending = new Map(); let id = 0;
+  return {
+    setTimer: (fn, ms) => { pending.set(++id, { fn, ms }); return id; },
+    clearTimer: key => pending.delete(key),
+    fireAll: () => { for (const [k, t] of [...pending]) { pending.delete(k); t.fn(); } },
+    size: () => pending.size,
+  };
+}
+
+test('room check resolves connected, unprovisioned and error lookups without hanging (#36)', async () => {
+  const t = fakeTimers();
+  assert.equal((await checkRoom(Promise.resolve({ data: { id: 1 }, error: null }), t)).kind, 'connected');
+  assert.equal((await checkRoom(Promise.resolve({ data: null, error: null }), t)).kind, 'unprovisioned');
+  assert.equal((await checkRoom(Promise.resolve({ data: null, error: { message: 'boom' } }), t)).kind, 'error');
+  assert.equal((await checkRoom(Promise.reject(new TypeError('Load failed')), t)).kind, 'error');
+  assert.equal(t.size(), 0, 'timeouts are cleared once the lookup answers');
+});
+
+test('a hung room lookup becomes a timeout instead of "Checking" forever', async () => {
+  const t = fakeTimers();
+  const result = checkRoom(new Promise(() => {}), t);
+  t.fireAll();
+  assert.deepEqual(await result, { kind: 'timeout', row: null });
+});
+
+test('room check retries are bounded and only for failures', () => {
+  assert.equal(nextRoomRetryDelay('connected', 0), null);
+  assert.equal(nextRoomRetryDelay('unprovisioned', 0), null);
+  const delays = [];
+  for (let attempt = 0; ; attempt++) { const d = nextRoomRetryDelay('timeout', attempt); if (d === null) break; delays.push(d); }
+  assert.deepEqual(delays, ROOM_CHECK_RETRY_DELAYS_MS);
+  assert.equal(nextRoomRetryDelay('error', ROOM_CHECK_RETRY_DELAYS_MS.length), null);
 });

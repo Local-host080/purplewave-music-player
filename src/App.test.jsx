@@ -1,0 +1,33 @@
+import React from 'react';
+import { render, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('./supabaseClient', () => {
+  const session = { user: { id: 'test-user' } };
+  const query = { select: () => query, eq: () => query, order: () => query, insert: () => query,
+    maybeSingle: async () => ({ data: null }), then: resolve => resolve({ data: [], error: null }) };
+  return { supabase: {
+    auth: { getSession: async () => ({ data: { session } }), onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }) },
+    from: () => query,
+  } };
+});
+const { default: App } = await import('./App.jsx');
+
+afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); delete window.YT; });
+
+describe('now playing', () => {
+  it('stays open on Next, and Previous returns to the song it came from', async () => {
+    vi.stubGlobal('fetch', async () => ({ ok: true }));
+    window.YT = { PlayerState: {}, Player: function Player() { return { setVolume() {}, destroy() {} }; } };
+    const { container } = render(<App />);
+    await waitFor(() => expect(container.querySelector('.player-track')).not.toBeNull());
+    fireEvent.click(container.querySelector('.player-track'));
+    const title = () => container.querySelector('.player-bar .player-track strong').textContent;
+    const first = title();
+    fireEvent.click(container.querySelector('.expanded-controls [aria-label="Next"]'));
+    expect(title()).not.toBe(first);
+    fireEvent.click(container.querySelector('.expanded-controls [aria-label="Previous"]'));
+    expect(title()).toBe(first);
+    expect(container.querySelector('.mobile-player-overlay')).not.toBeNull();
+  });
+});

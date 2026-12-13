@@ -1230,52 +1230,573 @@
   border: 0 !important;
 }
 
-/* Reserve responsive space for the dock above Home content. */
-.app-shell[data-view="Home"]:not([data-player-expanded="true"]) .content-scroll {
-  padding-top: calc(var(--pw-home-dock-zone, 202px) + 16px) !important;
+
+/* --------------------------------------------------------------------------
+   PurpleWave visual refresh — preserve the existing identity and behaviour.
+   Layered overrides only: no player, API, auth, or Supabase logic is changed.
+   -------------------------------------------------------------------------- */
+:root {
+  color-scheme: dark;
+  --bg: #0d0a14;
+  --panel: #171221;
+  --panel2: #20182d;
+  --muted: #aaa0ba;
+  --purple: #b894ff;
+  --purple2: #8757d5;
+  --line: rgba(220, 197, 255, .12);
+  --pw-glow: 0 18px 55px rgba(99, 55, 158, .18);
 }
-.app-shell[data-view="Home"]:not([data-player-expanded="true"]) .youtube-player-panel:not([style*="--pw-dock-left"]) {
-  position: fixed !important;
-  z-index: 30 !important;
-  top: var(--pw-home-dock-top, 113px) !important;
-  right: max(16px, env(safe-area-inset-right)) !important;
-  bottom: auto !important;
-  left: auto !important;
-  transform: none !important;
+html { min-width: 320px; background: var(--bg); scroll-behavior: smooth; }
+body {
+  min-width: 320px;
+  background:
+    radial-gradient(ellipse at 72% -12%, rgba(129, 82, 190, .16), transparent 38rem),
+    radial-gradient(ellipse at 4% 52%, rgba(75, 48, 111, .10), transparent 34rem),
+    var(--bg);
 }
-.app-shell[data-view="Home"]:not([data-player-expanded="true"]) .youtube-player-panel {
-  width: min(224px, calc(100vw - 40px)) !important;
-  max-height: calc(var(--pw-home-dock-zone, 202px) - 16px) !important;
+button, input { font: inherit; }
+button { -webkit-tap-highlight-color: transparent; }
+button:focus-visible, a:focus-visible, input:focus-visible {
+  outline: 2px solid #c7a8ff;
+  outline-offset: 3px;
 }
-.app-shell[data-view="Home"]:not([data-player-expanded="true"]) .youtube-player-panel.watch {
-  width: min(360px, calc(100vw - 32px)) !important;
-  max-width: calc(100vw - 32px) !important;
+.app-shell { min-height: 100svh; background: transparent; }
+.sidebar {
+  background: linear-gradient(180deg, rgba(24,18,35,.98), rgba(17,13,25,.98));
+  border-right: 1px solid var(--line);
+  box-shadow: 12px 0 40px rgba(0,0,0,.12);
+  padding-top: 25px;
 }
-.app-shell[data-view="Home"]:not([data-player-expanded="true"]) .youtube-player-panel .youtube-embed {
-  width: 100% !important;
-  height: auto !important;
-  aspect-ratio: 16 / 9 !important;
-  max-height: calc(var(--pw-home-dock-zone, 202px) - 60px) !important;
+.brand { min-height: 52px; margin-bottom: 34px; }
+.brand-mark {
+  border: 1px solid rgba(221,199,255,.24);
+  box-shadow: 0 8px 26px rgba(146,94,218,.28), inset 0 1px 0 rgba(255,255,255,.25);
+}
+.brand > span { letter-spacing: -.65px; font-size: 20px; }
+.side-label, .playlist-heading > span {
+  color: #827790;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 1.65px;
+}
+.nav-link {
+  min-height: 43px;
+  margin: 3px 0;
+  padding: 0 13px;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  color: #aaa0b8;
+  font-size: 12px;
+  transition: color .18s ease, background .18s ease, border-color .18s ease, transform .18s ease;
+}
+.nav-link:hover { color: #f3eaff; background: rgba(173,132,235,.09); transform: translateX(2px); }
+.nav-link.active {
+  color: #eadcff;
+  background: linear-gradient(100deg, rgba(153,105,224,.22), rgba(112,75,157,.10));
+  border-color: rgba(188,151,255,.18);
+  box-shadow: inset 3px 0 0 #b28aff;
+}
+.sidebar-bottom {
+  border: 1px solid rgba(186,145,255,.14);
+  border-radius: 16px;
+  background: linear-gradient(145deg, rgba(121,79,171,.15), rgba(40,29,56,.2));
+  padding: 17px;
+}
+.sound-orb {
+  border: 1px solid rgba(213,186,255,.22);
+  box-shadow: 0 8px 24px rgba(112,67,172,.2);
+}
+.main-area { background: transparent; }
+.topbar {
+  min-height: 94px;
+  padding: 19px clamp(20px, 3vw, 42px);
+  gap: 18px;
+  border-bottom: 1px solid rgba(220,197,255,.08);
+  background: rgba(13,10,20,.72);
+  backdrop-filter: blur(20px);
+}
+.top-greeting span { color: #a78acb; letter-spacing: 1.7px; font-size: 9px; }
+.top-greeting strong { font: 600 19px/1.25 'Space Grotesk',sans-serif; letter-spacing: -.45px; }
+.search-box {
+  min-height: 44px;
+  max-width: 480px;
+  border: 1px solid rgba(204,177,244,.15);
+  border-radius: 13px;
+  background: rgba(31,24,44,.82);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.025);
+  transition: border-color .2s ease, box-shadow .2s ease, background .2s ease;
+}
+.search-box:focus-within {
+  border-color: rgba(190,151,255,.65);
+  background: rgba(37,28,53,.96);
+  box-shadow: 0 0 0 4px rgba(167,123,255,.10);
+}
+.search-box input { color: #f7f0ff; font-size: 12px; }
+.search-box input::placeholder { color: #81768f; }
+.search-box button, .sign-out-button {
+  border-radius: 9px;
+  transition: transform .18s ease, filter .18s ease, background .18s ease;
+}
+.search-box button:hover, .sign-out-button:hover { transform: translateY(-1px); filter: brightness(1.08); }
+.avatar {
+  width: 36px; height: 36px;
+  display: grid; place-items: center;
+  border: 1px solid rgba(207,177,255,.3);
+  border-radius: 12px;
+  background: linear-gradient(145deg,#4b3569,#251a36);
+  color: #e6d6ff; font-weight: 700;
+}
+.content-scroll { padding: clamp(22px, 3vw, 42px); }
+.hero-card {
+  position: relative;
+  min-height: 340px;
+  overflow: hidden;
+  isolation: isolate;
+  padding: clamp(30px, 4vw, 54px);
+  border: 1px solid rgba(202,170,255,.20);
+  border-radius: 25px;
+  background:
+    radial-gradient(ellipse at 82% 48%, rgba(167,112,245,.25), transparent 34%),
+    linear-gradient(112deg, #241833 0%, #1b1428 48%, #302044 100%);
+  box-shadow: var(--pw-glow), inset 0 1px 0 rgba(255,255,255,.06);
+}
+.hero-card::after {
+  content: "";
+  position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: linear-gradient(110deg, rgba(255,255,255,.035), transparent 42%);
+}
+.hero-copy h1 {
+  margin: 17px 0 13px;
+  font: 700 clamp(42px, 5vw, 62px)/.98 'Space Grotesk',sans-serif;
+  letter-spacing: -2.6px;
+}
+.hero-copy p { max-width: 350px; color: #b9adc9; font-size: 13px; line-height: 1.8; }
+.eyebrow { color: #bda0e9; letter-spacing: 1.55px; font-size: 9px; font-weight: 700; }
+.primary-button {
+  min-height: 46px;
+  padding: 0 19px;
+  border: 1px solid rgba(255,255,255,.18);
+  border-radius: 12px;
+  background: linear-gradient(110deg,#d0b4ff,#9c6ce8);
+  box-shadow: 0 10px 28px rgba(145,93,216,.28);
+  font-size: 12px;
+  transition: transform .2s ease, box-shadow .2s ease, filter .2s ease;
+}
+.primary-button:hover { transform: translateY(-2px); box-shadow: 0 14px 34px rgba(145,93,216,.38); filter: brightness(1.04); }
+.hero-visual { filter: drop-shadow(0 18px 34px rgba(0,0,0,.28)); }
+.visual-disc {
+  border: 1px solid rgba(220,195,255,.28);
+  background: radial-gradient(circle at 35% 28%, #694a8d, #21172f 68%);
+  box-shadow: 0 0 0 14px rgba(183,143,244,.035), 0 0 65px rgba(165,111,236,.23);
+}
+.visual-ring { border-color: rgba(200,166,255,.18); }
+.section-block { margin-top: 39px; }
+.section-heading { align-items: end; margin-bottom: 17px; }
+.section-heading h2 {
+  margin: 7px 0 0;
+  color: #f5efff;
+  font: 600 clamp(20px,2vw,25px)/1.2 'Space Grotesk',sans-serif;
+  letter-spacing: -.65px;
+}
+.text-button { color: #c2a4f4; font-size: 11px; font-weight: 600; }
+.text-button:hover { color: #e5d4ff; }
+.album-grid { gap: 16px; }
+.album-card {
+  min-width: 0;
+  padding: 10px 10px 13px;
+  border: 1px solid rgba(207,179,246,.10);
+  border-radius: 16px;
+  background: linear-gradient(145deg,rgba(35,27,49,.9),rgba(24,19,34,.92));
+  text-align: left;
+  transition: transform .22s ease, border-color .22s ease, box-shadow .22s ease, background .22s ease;
+}
+.album-card:hover {
+  transform: translateY(-4px);
+  border-color: rgba(190,151,255,.35);
+  background: linear-gradient(145deg,rgba(47,34,66,.96),rgba(27,21,39,.98));
+  box-shadow: 0 14px 34px rgba(0,0,0,.22);
+}
+.album-image { overflow: hidden; border-radius: 11px; }
+.album-image img { transition: transform .35s ease; }
+.album-card:hover .album-image img { transform: scale(1.045); }
+.album-card strong { display: block; margin: 12px 2px 4px; color: #f1eaff; font-size: 12px; }
+.album-card > span { display: block; margin: 0 2px; color: #a69bb5; font-size: 10px; }
+.track-list {
+  overflow: hidden;
+  border: 1px solid rgba(204,177,244,.10);
+  border-radius: 16px;
+  background: rgba(25,19,36,.58);
+}
+.track-row {
+  min-height: 65px;
+  padding: 9px 15px;
+  border-bottom: 1px solid rgba(216,194,245,.065);
+  transition: background .16s ease;
+}
+.track-row:last-child { border-bottom: 0; }
+.track-row:hover, .track-row.selected { background: rgba(160,119,218,.095); }
+.track-row.selected .track-name strong { color: #d8c0ff; }
+.track-art { overflow: hidden; border-radius: 9px; }
+.track-art img { transition: transform .2s ease; }
+.track-row:hover .track-art img { transform: scale(1.06); }
+.track-name strong { color: #eee7f8; font-size: 12px; }
+.track-name span { color: #978ca5; font-size: 10px; }
+.track-duration { color: #94889f; font-size: 10px; font-variant-numeric: tabular-nums; }
+.icon-button {
+  width: 36px; height: 36px;
+  border-radius: 10px;
+  color: #b9aec7;
+  transition: color .16s ease, background .16s ease, transform .16s ease;
+}
+.icon-button:hover { color: #f0e5ff; background: rgba(177,137,239,.13); }
+.like-button.liked, .control-active { color: #c5a2ff; }
+.page-section { min-height: min(58vh, 620px); }
+.explore-intro { color: #a99db8; font-size: 12px; line-height: 1.7; margin: 0 0 18px; }
+.empty-state {
+  min-height: 230px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px;
+  padding: 28px;
+  border: 1px dashed rgba(194,160,239,.22);
+  border-radius: 17px;
+  background: rgba(30,23,43,.35);
+  color: #a99db8;
+  text-align: center;
+}
+.empty-state svg { color: #b18be9; opacity: .9; }
+.empty-state strong { color: #e8def4; font: 600 16px 'Space Grotesk',sans-serif; }
+.empty-state span { max-width: 310px; font-size: 11px; line-height: 1.65; }
+.notice {
+  display: flex; align-items: center; gap: 10px;
+  padding: 13px 15px;
+  border: 1px solid rgba(255,150,174,.18);
+  border-radius: 12px;
+  background: rgba(128,45,75,.13);
+  color: #f0bdca;
+  font-size: 11px;
+}
+.pw-settings-panel {
+  margin: 18px clamp(20px,3vw,42px) 0;
+  padding: 22px;
+  border: 1px solid rgba(203,174,247,.16);
+  border-radius: 18px;
+  background: linear-gradient(145deg,rgba(35,26,51,.98),rgba(22,17,32,.98));
+  box-shadow: 0 18px 45px rgba(0,0,0,.18);
+}
+.pw-settings-heading h2 { margin: 6px 0 0; font: 600 21px 'Space Grotesk',sans-serif; }
+.pw-setting-row { padding: 17px 0; border-top: 1px solid rgba(220,197,255,.09); }
+.pw-setting-row strong { color: #f0e9f9; font-size: 12px; }
+.pw-setting-row span, .pw-settings-note { color: #a99eb7; font-size: 11px; line-height: 1.65; }
+.pw-mode-buttons button {
+  min-height: 35px; padding: 0 14px;
+  border: 1px solid rgba(207,179,246,.15);
+  border-radius: 9px; color: #b8adc5; background: rgba(255,255,255,.025);
+}
+.pw-mode-buttons button.active {
+  border-color: rgba(193,155,255,.42);
+  color: #eadcff;
+  background: rgba(155,108,222,.22);
+}
+.player-bar {
+  border-top: 1px solid rgba(205,176,247,.18);
+  background: rgba(20,15,29,.96);
+  box-shadow: 0 -14px 40px rgba(0,0,0,.22);
+  backdrop-filter: blur(22px);
+}
+.player-track strong { color: #f1eaff; font-size: 11px; }
+.player-track span { color: #9e93ab; font-size: 10px; }
+.play-button {
+  border: 1px solid rgba(255,255,255,.22);
+  background: linear-gradient(145deg,#d0b4ff,#9a68e2);
+  box-shadow: 0 5px 18px rgba(153,99,224,.22);
+  transition: transform .18s ease, filter .18s ease;
+}
+.play-button:hover { transform: scale(1.06); filter: brightness(1.06); }
+.progress-line, .expanded-progress { color: #9c91a9; font-variant-numeric: tabular-nums; }
+.seek-slider { background: linear-gradient(90deg,#a77bff,#49385f); }
+.youtube-player-panel {
+  border: 1px solid rgba(193,158,245,.32);
+  border-radius: 15px;
+  box-shadow: 0 18px 52px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.025);
+}
+.youtube-player-heading {
+  background: rgba(25,18,37,.98);
+  border-bottom: 1px solid rgba(210,185,248,.12);
+}
+.queue-panel {
+  border: 1px solid rgba(201,170,245,.18);
+  border-radius: 17px;
+  background: rgba(24,18,35,.98);
+  box-shadow: 0 18px 55px rgba(0,0,0,.42);
+  backdrop-filter: blur(18px);
+}
+.toast { border: 1px solid rgba(255,255,255,.28); box-shadow: 0 14px 40px rgba(0,0,0,.35); }
+footer { color: #82768f; padding-bottom: 22px; }
+.login-screen {
+  background:
+    radial-gradient(ellipse at 50% -8%,rgba(147,98,214,.24),transparent 46%),
+    radial-gradient(ellipse at 100% 100%,rgba(90,57,130,.13),transparent 38%),
+    #0d0a14;
+}
+.login-card {
+  border-color: rgba(204,174,248,.22);
+  box-shadow: 0 30px 100px rgba(0,0,0,.48), inset 0 1px 0 rgba(255,255,255,.06);
+}
+@media (max-width: 1050px) {
+  .topbar { gap: 12px; }
+  .top-greeting strong { font-size: 16px; }
+  .content-scroll { padding: 24px; }
 }
 @media (max-width: 760px) {
-  .app-shell[data-view="Home"]:not([data-player-expanded="true"]) .youtube-player-panel.watch {
-    width: min(320px, calc(100vw - 40px)) !important;
-    max-width: calc(100vw - 40px) !important;
+  .sidebar {
+    z-index: 80;
+    background: rgba(20,15,29,.985);
+    border-right: 1px solid rgba(207,179,246,.18);
+    padding: 22px 18px;
+  }
+  .topbar { padding: 13px 15px; min-height: 76px; }
+  .top-greeting { min-width: 0; }
+  .top-greeting strong { font-size: 15px; }
+  .top-greeting span { font-size: 8px; letter-spacing: 1.15px; }
+  .search-box { border-radius: 12px; }
+  .content-scroll { padding: 17px 14px 28px; } /* keep main's 28px; .app-shell already reserves the player bar */
+  .hero-card {
+    min-height: 360px;
+    padding: 25px 22px;
+    border-radius: 20px;
+  }
+  .hero-copy h1 { font-size: clamp(43px,12vw,54px); letter-spacing: -1.8px; }
+  .hero-copy p { font-size: 12px; max-width: 265px; }
+  .hero-visual { opacity: .55; }
+  .album-grid { gap: 11px; }
+  .album-card { padding: 8px 8px 11px; border-radius: 13px; }
+  .section-block { margin-top: 30px; }
+  .section-heading { gap: 12px; align-items: end; }
+  .section-heading h2 { font-size: 20px; }
+  .track-list { border-radius: 13px; }
+  .track-row { min-height: 60px; padding: 7px 9px; }
+  .track-name strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pw-settings-panel { margin: 12px 14px 0; padding: 17px; }
+  .pw-setting-row { gap: 13px; align-items: flex-start; flex-wrap: wrap; }
+  .player-bar { min-height: 76px; }
+  .player-track { min-width: 0; }
+  .player-track > div { min-width: 0; }
+  .player-track strong, .player-track span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: min(42vw,180px); }
+  .youtube-player-panel { border-radius: 13px; }
+}
+@media (max-width: 380px) {
+  .content-scroll { padding-left: 11px; padding-right: 11px; }
+  .hero-card { min-height: 350px; padding: 22px 18px; }
+  .hero-copy h1 { font-size: 42px; }
+  .album-grid { gap: 8px; }
+  .track-row { grid-template-columns: 18px 36px minmax(0,1fr) 24px; gap: 7px; }
+  .track-art { width: 36px; height: 36px; }
+  .player-bar { padding-left: 8px; padding-right: 8px; }
+  .control-buttons { gap: 7px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
+
+
+/* Now Playing desktop composition fix.
+   The previous grid placed every control in the same implicit row. Give each
+   element an explicit track so the artwork and controls use the viewport. */
+@media (min-width: 1101px) {
+  .mobile-player-overlay {
+    display: grid !important;
+    grid-template-columns: minmax(320px, min(38vw, 460px)) minmax(340px, min(38vw, 500px)) !important;
+    grid-template-rows: auto auto auto auto auto auto !important;
+    align-content: start !important;
+    align-content: safe center !important;
+    justify-content: center !important;
+    align-items: center !important;
+    justify-items: stretch !important;
+    column-gap: clamp(44px, 7vw, 112px) !important;
+    row-gap: clamp(12px, 2vh, 22px) !important;
+    padding: 58px clamp(40px, 7vw, 110px) 76px !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+  }
+  .mobile-player-overlay > .eyebrow {
+    grid-column: 1 / -1 !important;
+    grid-row: 1 !important;
+    align-self: end !important;
+    margin: 0 0 14px !important;
+  }
+  .mobile-player-overlay .expanded-art {
+    grid-column: 1 !important;
+    grid-row: 2 / 7 !important;
+    align-self: center !important;
+    justify-self: center !important;
+    width: min(100%, 460px, 54vh) !important;
+    max-width: 460px !important;
+    max-height: 54vh !important;
+    aspect-ratio: 1 !important;
+    object-fit: cover !important;
+  }
+  .mobile-player-overlay h2 {
+    grid-column: 2 !important;
+    grid-row: 2 !important;
+    align-self: end !important;
+    width: 100% !important;
+    margin: 0 !important;
+    font-size: clamp(30px, 3vw, 46px) !important;
+    line-height: 1.08 !important;
+    text-align: left !important;
+  }
+  .mobile-player-overlay > p:not(.embed-note) {
+    grid-column: 2 !important;
+    grid-row: 3 !important;
+    align-self: start !important;
+    width: 100% !important;
+    margin: 0 !important;
+    text-align: left !important;
+  }
+  .mobile-player-overlay .expanded-progress {
+    grid-column: 2 !important;
+    grid-row: 4 !important;
+    align-self: center !important;
+    width: 100% !important;
+    margin: 22px 0 0 !important;
+  }
+  .mobile-player-overlay .expanded-controls {
+    grid-column: 2 !important;
+    grid-row: 5 !important;
+    align-self: center !important;
+    width: 100% !important;
+    justify-content: flex-start !important;
+    margin: 0 !important;
+    gap: clamp(18px, 2.3vw, 34px) !important;
+  }
+  .mobile-player-overlay .expanded-volume {
+    grid-column: 2 !important;
+    grid-row: 6 !important;
+    align-self: start !important;
+    width: min(100%, 340px) !important;
+    margin: 12px 0 0 !important;
   }
 }
 
-/* Keep the dock below Now Playing controls and above the playback bar. */
+
+/* Expanded player layout corrections: reserve the close button and dock note
+   outside the content grid, and make the overlay usable on tablet widths. */
+@media (min-width: 761px) {
+  .mobile-player-overlay .close-expanded {
+    position: absolute !important;
+    top: 26px !important;
+    left: 28px !important;
+    z-index: 8 !important;
+    width: 42px !important;
+    height: 42px !important;
+    border: 1px solid rgba(220,197,255,.16) !important;
+    border-radius: 13px !important;
+    background: rgba(255,255,255,.055) !important;
+  }
+  .mobile-player-overlay > .embed-note {
+    position: absolute !important;
+    right: 28px !important;
+    bottom: 20px !important;
+    margin: 0 !important;
+    color: #93869f !important;
+    font-size: 10px !important;
+    text-align: right !important;
+  }
+}
+@media (min-width: 761px) and (max-width: 1100px) {
+  .mobile-player-overlay {
+    display: flex !important;
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: 35 !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    justify-content: safe center !important;
+    gap: 13px !important;
+    padding: 76px 34px 58px !important;
+    overflow-y: auto !important;
+    background: radial-gradient(ellipse at 50% 20%, rgba(145,99,205,.18), transparent 52%), linear-gradient(160deg,#251936,#100d18 68%) !important;
+  }
+  .mobile-player-overlay > .eyebrow { margin: 0 0 2px !important; }
+  .mobile-player-overlay .expanded-art {
+    width: min(42vw, 320px) !important;
+    max-width: 320px !important;
+    max-height: 38vh !important;
+    aspect-ratio: 1 !important;
+    margin: 0 0 5px !important;
+  }
+  .mobile-player-overlay h2 {
+    margin: 0 !important;
+    font-size: clamp(23px, 3vw, 32px) !important;
+    text-align: center !important;
+  }
+  .mobile-player-overlay > p:not(.embed-note) { margin: 0 !important; }
+  .mobile-player-overlay .expanded-progress {
+    width: min(100%, 500px) !important;
+    margin: 9px 0 0 !important;
+  }
+  .mobile-player-overlay .expanded-controls {
+    justify-content: center !important;
+    gap: 25px !important;
+    margin: 6px 0 !important;
+  }
+  .mobile-player-overlay .expanded-volume {
+    width: min(100%, 260px) !important;
+    margin: 0 !important;
+  }
+}
+@media (max-height: 720px) and (min-width: 1101px) {
+  .mobile-player-overlay .expanded-art {
+    width: min(34vw, 42vh, 360px) !important;
+    max-height: 42vh !important;
+  }
+  .mobile-player-overlay { row-gap: 8px !important; }
+}
+
+
+/* Tablet header wrap: keep account actions inside the available main-column width. */
+@media (min-width: 761px) and (max-width: 900px) {
+  .topbar {
+    height: auto;
+    min-height: 94px;
+    flex-wrap: wrap;
+    gap: 10px 12px;
+    padding: 14px 18px;
+  }
+  .top-greeting {
+    flex: 1 1 150px;
+    min-width: 0;
+  }
+  .topbar .search-box {
+    order: 5;
+    flex: 1 0 100%;
+    width: 100%;
+    max-width: none;
+  }
+  .topbar .avatar {
+    margin-left: auto;
+    flex: 0 0 36px;
+  }
+  .topbar .sign-out-button {
+    flex: 0 0 auto;
+  }
+}
+
+/* Keep the dock below Now Playing controls and above the playback bar. The bar clearance is
+   measured by YoutubeDock; max-heights subtract it so the dock's top edge stays put. */
 .app-shell[data-player-expanded="true"] .youtube-player-panel {
   position: fixed !important;
   z-index: 42 !important;
   top: auto !important;
   right: max(10px, env(safe-area-inset-right)) !important;
-  bottom: calc(96px + env(safe-area-inset-bottom)) !important;
+  bottom: var(--pw-dock-bar-clearance, calc(96px + env(safe-area-inset-bottom))) !important;
   left: auto !important;
   transform: none !important;
   width: min(164px, 43vw) !important;
   max-width: 164px !important;
-  max-height: calc(var(--pw-expanded-dock-reserve, 310px) - 112px - env(safe-area-inset-bottom)) !important;
+  max-height: calc(var(--pw-expanded-dock-cap, 310px) - var(--pw-dock-bar-clearance, calc(96px + env(safe-area-inset-bottom))) - 16px) !important;
   padding: 5px !important;
   border-radius: 11px !important;
 }
@@ -1296,10 +1817,34 @@
   width: 100% !important;
   height: auto !important;
   aspect-ratio: 16 / 9 !important;
-  max-height: calc(var(--pw-expanded-dock-reserve, 310px) - 166px - env(safe-area-inset-bottom)) !important;
+  max-height: calc(var(--pw-expanded-dock-cap, 310px) - var(--pw-dock-bar-clearance, calc(96px + env(safe-area-inset-bottom))) - 70px) !important;
 }
 .app-shell[data-player-expanded="true"] .mobile-player-overlay {
-  padding-bottom: calc(var(--pw-expanded-dock-reserve, 310px) + env(safe-area-inset-bottom)) !important;
+  /* The reserve already includes the bar clearance, which includes the safe-area inset. */
+  padding-bottom: var(--pw-expanded-dock-reserve, calc(310px + env(safe-area-inset-bottom))) !important;
+}
+/* Now Playing (#36): keep controls clear of the dock.
+   - A playback error message shrinks and scrolls inside the dock instead of spilling onto the playback bar
+     (the panel itself keeps overflow visible so the drag handle outside its edge is not clipped).
+   - On portrait phones the artwork shrinks first, so the controls fit above the dock reserve on short screens.
+   - On tablets the volume row is centred like the other controls instead of hugging the dock side. */
+.app-shell[data-player-expanded="true"] .youtube-player-panel .youtube-player-message {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+@media (max-width: 760px) and (orientation: portrait) {
+  .app-shell[data-player-expanded="true"] .mobile-player-overlay .expanded-art {
+    flex: 0 1 auto !important;
+    width: auto !important;
+    height: min(58vw, 245px) !important;
+    min-height: 56px !important;
+    aspect-ratio: 1 / 1 !important;
+  }
+}
+@media (min-width: 761px) and (max-width: 1100px) {
+  .app-shell[data-player-expanded="true"] .mobile-player-overlay .expanded-volume { align-self: center !important; }
 }
 
 /* Persisted coordinates and transform-based drag motion override layout anchors. */
@@ -1352,4 +1897,140 @@
   background: #a77be8;
   color: #1b1326;
   box-shadow: inset 0 0 0 1px rgba(255,255,255,.12);
+}
+
+/* Protected regions for the floating dock (#36).
+   Stack layout (portrait phones, tablets, desktop): on scrolling views the page is padded by the dock's
+   footprint, so every row and control can be scrolled clear of it; YoutubeDock keeps the header,
+   search box and settings panel clear at rest.
+   Side layout (landscape phones): the dock gets a right-hand column and the page and Now Playing
+   overlay are padded away from it, because there is no vertical room to stack it. */
+.app-shell[data-dock-layout="stack"]:not([data-player-expanded="true"]) {
+  padding-bottom: max(100px, var(--pw-dock-scroll-reserve, 0px)) !important;
+}
+.app-shell[data-dock-layout="side"] .main-area {
+  padding-right: var(--pw-dock-side-reserve, 0px) !important;
+}
+.app-shell[data-dock-layout="side"][data-player-expanded="true"] .mobile-player-overlay {
+  padding-right: calc(var(--pw-dock-side-reserve, 0px) + 12px) !important;
+  padding-bottom: calc(var(--pw-dock-bar-clearance, 96px) + 8px) !important;
+}
+/* Keep the Watch column narrow enough that the remaining page (beside the sidebar on wider phones) fits. */
+.app-shell[data-dock-layout="side"]:not([data-player-expanded="true"]) .youtube-player-panel.watch {
+  width: min(260px, 36vw) !important;
+  max-width: min(260px, 36vw) !important;
+}
+.app-shell[data-dock-layout="side"] .youtube-player-panel[style*="--pw-dock-left"]:not(.is-dragging):not(.dock-hidden) {
+  left: var(--pw-dock-left) !important;
+  top: var(--pw-dock-top) !important;
+  right: auto !important;
+  bottom: auto !important;
+}
+/* Tablet and landscape-phone widths (761–1100px): the one-line header (greeting, 390px search, status,
+   avatar, Sign Out, Settings) is wider than the main area, which made mobile browsers lay the page out
+   ~1003px wide and put the dock and Settings button off-screen. Let the header wrap instead. */
+@media (min-width: 761px) and (max-width: 1100px) {
+  .topbar { flex-wrap: wrap; height: auto; min-height: 105px; row-gap: 10px; }
+  .top-greeting { min-width: 0; }
+  .search-box { flex: 1 1 260px; width: auto; }
+}
+
+/* Phones: keep the greeting readable; the status and account buttons wrap below it instead. */
+@media (max-width: 760px) {
+  .topbar .top-greeting { flex-basis: 150px; }
+}
+
+/* Fixes from the 13 Dec iOS recording. */
+/* The hidden tab sits flush with the screen edge and stays within the 16px page margin, so it covers no text. */
+.app-shell .youtube-player-panel.dock-hidden.dock-hidden-left:not(.is-dragging) {
+  left: var(--pw-safe-left, 0px) !important;
+  right: auto !important;
+  transform: translateX(calc(-100% + 14px)) !important;
+}
+.app-shell .youtube-player-panel.dock-hidden.dock-hidden-right:not(.is-dragging) {
+  left: auto !important;
+  right: var(--pw-safe-right, 0px) !important;
+  transform: translateX(calc(100% - 14px)) !important;
+}
+/* iOS zooms the page when a focused field has text smaller than 16px. */
+@media (max-width: 760px), (pointer: coarse) {
+  .search-box input, .login-form input { font-size: 16px; }
+}
+
+/* The drag position wins over the Home and Now Playing anchors, so the dock stays under the pointer. */
+.app-shell .youtube-player-panel.is-dragging {
+  left: var(--pw-drag-left) !important;
+  top: var(--pw-drag-top) !important;
+  right: auto !important;
+  bottom: auto !important;
+  transform: translate3d(var(--pw-drag-x, 0px), var(--pw-drag-y, 0px), 0) !important;
+}
+/* The grip fills the header beside the view buttons, instead of sticking out of the dock's side. */
+.youtube-player-panel:not(.dock-hidden) .youtube-player-heading .youtube-dock-handle {
+  position: static;
+  flex: 1 1 auto;
+  align-self: stretch;
+  width: auto;
+  height: auto;
+  min-height: 28px;
+  transform: none;
+  border-radius: 8px;
+  touch-action: none;
+}
+.youtube-player-panel:not(.dock-hidden) .youtube-player-heading .youtube-dock-handle span {
+  width: 28px;
+  height: 3px;
+  box-shadow: 0 5px 0 rgba(197,166,245,.55);
+  margin-bottom: 5px;
+}
+
+/* QA 2026-12-13 */
+.playlist-picker { position: fixed; z-index: 60; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(300px, calc(100vw - 32px)); max-height: 70vh; overflow-y: auto; padding: 14px; border-radius: 14px; border: 1px solid rgba(186,145,255,.28); background: #181222; box-shadow: 0 18px 50px #000c; }
+/* Panels the user opened sit above the floating video player. */
+.queue-panel { z-index: 45; }
+.expanded-volume .icon-button { flex: 0 0 auto; }
+.expanded-actions { position: absolute; top: calc(13px + env(safe-area-inset-top)); right: 18px; display: flex; gap: 8px; }
+@media (min-width: 761px) and (max-width: 1100px) {
+  .app-shell .player-bar { grid-template-columns: minmax(0, 1fr) auto auto !important; }
+}
+@media (min-width: 761px) and (max-width: 900px) {
+  .app-shell .player-extras input[type="range"] { width: 48px; }
+}
+.text-button { min-height: 26px; }
+.search-box input { min-height: 28px; }
+@media (max-width: 760px) {
+  .sidebar { z-index: 50; }
+  .app-shell .track-row { grid-template-columns: 20px 39px minmax(0,1fr) 28px 28px 28px; gap: 6px; }
+  .app-shell .track-row > .icon-button { grid-column: auto; display: grid; place-items: center; }
+  .app-shell .track-row > .icon-button:last-child { display: grid; }
+  .app-shell .expanded-volume { max-width: 300px; }
+}
+
+/* The drawer scrolls on short screens, so its last items (playlists) stay reachable. */
+@media (max-width: 760px), (max-height: 500px) {
+  .app-shell .sidebar { overflow-y: auto; padding-bottom: calc(24px + env(safe-area-inset-bottom)); }
+  .app-shell .sidebar-bottom { display: none; }
+  .app-shell .sidebar > * { flex-shrink: 0; }
+}
+/* Narrow desktop/tablet bar: keep the extras from overlapping the transport buttons. */
+@media (min-width: 761px) and (max-width: 1100px) {
+  .player-extras .youtube-mark { display: none; }
+  .player-extras { min-width: 0; }
+  .player-extras input[type="range"] { width: 56px; min-width: 0; }
+}
+/* YouTube asks for a player of at least 200x200. Short landscape screens have no room for it above the bar. */
+@media (min-height: 501px) {
+  .app-shell:not([data-player-expanded="true"]) .youtube-player-panel.compact { width: 238px !important; }
+  .app-shell:not([data-player-expanded="true"]) .youtube-player-panel.compact .youtube-embed { height: 200px !important; aspect-ratio: auto !important; }
+}
+/* Landscape phones: keep the volume row centred, clear of the video column. */
+.app-shell[data-dock-layout="side"][data-player-expanded="true"] .mobile-player-overlay .expanded-volume { align-self: center !important; justify-self: center !important; margin-left: auto !important; margin-right: auto !important; }
+/* Very short phones: drop the artwork so every Now Playing control stays above the video dock. */
+@media (max-width: 760px) and (max-height: 600px) and (orientation: portrait) {
+  .app-shell[data-player-expanded="true"] .mobile-player-overlay { gap: 9px !important; }
+  .app-shell[data-player-expanded="true"] .mobile-player-overlay .expanded-art { display: none !important; }
+}
+/* Song rows have a seventh item (add to playlist); give it a column so it does not wrap. */
+@media (min-width: 761px) {
+  .app-shell .track-row { grid-template-columns: 28px 43px minmax(0,1fr) 55px 32px 30px 30px; }
 }
