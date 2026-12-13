@@ -43,6 +43,12 @@ const parseDuration = value => {
 
 const APP_SNAPSHOT_KEY = 'purplewave-session-recovery-v1';
 const readAppSnapshot = () => readStore(APP_SNAPSHOT_KEY, {});
+// Older saves left the first song played out of the queue, which sent Previous to the wrong song.
+const restoreQueue = saved => {
+  if (!Array.isArray(saved)) return [];
+  const missing = demoTracks.filter(t => !saved.some(s => s.id === t.id));
+  return saved.length && missing.length === 1 ? [...saved.slice(0, demoTracks.indexOf(missing[0])), missing[0], ...saved.slice(demoTracks.indexOf(missing[0]))] : saved;
+};
 
 function App() {
   const [session, setSession] = useState(null);
@@ -62,7 +68,7 @@ const [loginError, setLoginError] = useState('');
   const [playlists, setPlaylists] = useState(() => readStore('pw-playlists', [{ id: 'mix', name: 'My Playlist', ids: [] }]));
   const [activeView, setActiveView] = useState(() => readAppSnapshot().activeView || 'Home');
   const [queueOpen, setQueueOpen] = useState(false);
-  const [queue, setQueue] = useState(() => Array.isArray(readAppSnapshot().queue) ? readAppSnapshot().queue : []);
+  const [queue, setQueue] = useState(() => restoreQueue(readAppSnapshot().queue));
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -794,8 +800,7 @@ useEffect(() => {
       setNeedsUserPlay(true);
     }
     publishRoomState(track, true, 'track');
-    setQueue(prev => prev.length ? prev : tracks.filter(t => t.id !== track.id));
-    setPlayerExpanded(false);
+    setQueue(prev => prev.length ? prev : tracks);
   }
   function togglePlay() {
     if (!current) return;
@@ -880,7 +885,8 @@ useEffect(() => {
   // Only the member who issued the latest room command advances the shared
   // queue. Duplicate YouTube ENDED events for the same room command are ignored.
   handleTrackEndedRef.current = (player) => {
-    if (playbackMode !== 'together' || !session?.user?.id || !roomReady) return;
+    if (playbackMode === 'personal') { nextTrack(); return; }
+    if (!session?.user?.id || !roomReady) return;
     if (roomControllerIdRef.current !== session.user.id) return;
     const command = roomPlaybackCommandRef.current;
     const playerVideoId = player?.getVideoData?.().video_id;
@@ -1037,7 +1043,7 @@ if (!session) {
         </div>
       </main>
 
-      {queueOpen && <div className="queue-panel"><div className="queue-header"><strong>Up next</strong><button className="icon-button" onClick={() => setQueueOpen(false)}><X/></button></div><div className="now-playing-label">NOW PLAYING</div>{current && <div className="queue-current"><img src={thumb(current.id)} alt=""/><div><strong>{current.title}</strong><span>{current.artist}</span></div></div>}<div className="now-playing-label">NEXT IN QUEUE</div>{queue.map(t=><button className="queue-item" key={t.id} onClick={() => playTrack(t)}><img src={thumb(t.id)} alt=""/><span>{t.title}<small>{t.artist}</small></span><Play size={15}/></button>)}</div>}
+      {queueOpen && <div className="queue-panel"><div className="queue-header"><strong>Up next</strong><button className="icon-button" onClick={() => setQueueOpen(false)}><X/></button></div><div className="now-playing-label">NOW PLAYING</div>{current && <div className="queue-current"><img src={thumb(current.id)} alt=""/><div><strong>{current.title}</strong><span>{current.artist}</span></div></div>}<div className="now-playing-label">NEXT IN QUEUE</div>{queue.filter(t => t.id !== current?.id).map(t=><button className="queue-item" key={t.id} onClick={() => playTrack(t)}><img src={thumb(t.id)} alt=""/><span>{t.title}<small>{t.artist}</small></span><Play size={15}/></button>)}</div>}
 
       <YoutubeDock dock={youtubeDock} setDock={setYoutubeDock} mode={videoDisplayMode} setMode={setVideoDisplayMode} activeView={activeView} playerExpanded={playerExpanded} playerRef={playerRef} playerError={playerError} current={current} needsUserPlay={needsUserPlay} playing={playing} startRemotePlayback={startRemotePlayback} pointerDiagnostics={pointerDiagnosticsRef.current} diagnostics={diagnosticsRef.current} />
 
