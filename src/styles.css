@@ -2034,3 +2034,8 @@ footer { color: #82768f; padding-bottom: 22px; }
 @media (min-width: 761px) {
   .app-shell .track-row { grid-template-columns: 28px 43px minmax(0,1fr) 55px 32px 30px 30px; }
 }
+/* Now Playing on tablet and desktop: a 200x200 player, the minimum YouTube asks for. */
+@media (min-width: 761px) and (min-height: 501px) {
+  .app-shell[data-player-expanded="true"] .youtube-player-panel.compact { width: 238px !important; max-width: 238px !important; max-height: none !important; }
+  .app-shell[data-player-expanded="true"] .youtube-player-panel.compact .youtube-embed { height: 200px !important; max-height: none !important; aspect-ratio: auto !important; }
+}
