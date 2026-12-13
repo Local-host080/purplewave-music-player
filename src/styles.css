@@ -2019,7 +2019,7 @@ footer { color: #82768f; padding-bottom: 22px; }
   .player-extras input[type="range"] { width: 56px; min-width: 0; }
 }
 /* YouTube asks for a player of at least 200x200. Short landscape screens have no room for it above the bar. */
-@media (min-width: 761px) and (min-height: 501px) {
+@media (min-height: 501px) {
   .app-shell:not([data-player-expanded="true"]) .youtube-player-panel.compact { width: 238px !important; }
   .app-shell:not([data-player-expanded="true"]) .youtube-player-panel.compact .youtube-embed { height: 200px !important; aspect-ratio: auto !important; }
 }
