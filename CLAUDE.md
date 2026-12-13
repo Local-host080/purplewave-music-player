@@ -1,5 +1,11 @@
 # CLAUDE.md
 
+@AGENTS.md
+
+Shared repository rules (workflow, safety boundaries, project commands and invariants) live in `AGENTS.md`, imported above, so every coding agent follows the same instructions. This file adds only Claude Code's general engineering guidelines.
+
+## General engineering guidelines
+
 Behavioral guidelines to reduce common LLM coding mistakes. Merge with project-specific instructions as needed.
 
 **Tradeoff:** These guidelines bias toward caution over speed. For trivial tasks, use judgment.
