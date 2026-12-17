@@ -18,6 +18,7 @@ import AdminSettings from './AdminSettings.jsx';
 import { useBackToClose } from './useBackToClose.js';
 
 import { createDiagnostics, createPointerDiagnostics, detectBrowser, installBrowserDiagnostics, attachDiagnosticsDownload, shouldEnableDiagnostics } from './diagnostics.js';
+import { recordLoginEvent } from './loginTracking.js';
 
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
@@ -234,6 +235,9 @@ useEffect(() => {
   const { data: listener } = supabase.auth.onAuthStateChange(
     (_event, session) => {
       if (active) setSession(session);
+      if (_event === 'SIGNED_IN' && session?.user?.id) {
+        recordLoginEvent(session.user.id);
+      }
     }
   );
 
