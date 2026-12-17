@@ -1915,11 +1915,55 @@ footer { color: #82768f; padding-bottom: 22px; }
   padding-right: calc(var(--pw-dock-side-reserve, 0px) + 12px) !important;
   padding-bottom: calc(var(--pw-dock-bar-clearance, 96px) + 8px) !important;
 }
-/* Keep the Watch column narrow enough that the remaining page (beside the sidebar on wider phones) fits. */
-.app-shell[data-dock-layout="side"]:not([data-player-expanded="true"]) .youtube-player-panel.watch {
-  width: min(260px, 36vw) !important;
-  max-width: min(260px, 36vw) !important;
+/* Landscape phones (Phase D.2): the heading becomes a 44px strip beside the video, holding the drag
+   handle and the Compact/Watch buttons with vertical labels, so the short screen fits a 200x200 (Compact)
+   or 356x200 (Watch) player above the bar. The hidden edge tab keeps its usual layout. */
+.app-shell[data-dock-layout="side"] .youtube-player-panel:not(.dock-hidden) {
+  display: grid !important;
+  grid-template-columns: 44px auto;
+  column-gap: 6px;
+  width: auto !important;
+  max-width: none !important;
+  height: auto !important;
+  max-height: none !important;
 }
+.app-shell[data-dock-layout="side"] .youtube-player-panel:not(.dock-hidden) .youtube-player-heading {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 6px !important;
+  width: 44px !important;
+  height: 200px !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+}
+.app-shell[data-dock-layout="side"] .youtube-player-panel:not(.dock-hidden) .youtube-dock-handle {
+  flex: 1 1 auto !important;
+  width: 44px !important;
+  height: auto !important;
+  min-height: 44px !important;
+}
+.app-shell[data-dock-layout="side"] .youtube-player-panel:not(.dock-hidden) .youtube-view-switch {
+  flex-direction: column !important;
+  gap: 3px !important;
+  width: 44px !important;
+  padding: 3px !important;
+}
+.app-shell[data-dock-layout="side"] .youtube-player-panel:not(.dock-hidden) .youtube-view-switch button {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  width: 38px !important;
+  min-height: 62px !important;
+  padding: 6px 0 !important;
+}
+.app-shell[data-dock-layout="side"] .youtube-player-panel.compact:not(.dock-hidden) .youtube-embed,
+.app-shell[data-dock-layout="side"] .youtube-player-panel.watch:not(.dock-hidden) .youtube-embed {
+  width: 200px !important;
+  height: 200px !important;
+  max-height: none !important;
+  aspect-ratio: auto !important;
+}
+.app-shell[data-dock-layout="side"] .youtube-player-panel.watch:not(.dock-hidden) .youtube-embed { width: 356px !important; }
+.app-shell[data-dock-layout="side"] .youtube-player-panel:not(.dock-hidden) .youtube-player-message { grid-column: 1 / -1; }
 .app-shell[data-dock-layout="side"] .youtube-player-panel[style*="--pw-dock-left"]:not(.is-dragging):not(.dock-hidden) {
   left: var(--pw-dock-left) !important;
   top: var(--pw-dock-top) !important;
@@ -2039,3 +2083,31 @@ footer { color: #82768f; padding-bottom: 22px; }
   .app-shell[data-player-expanded="true"] .youtube-player-panel.compact { width: 238px !important; max-width: 238px !important; max-height: none !important; }
   .app-shell[data-player-expanded="true"] .youtube-player-panel.compact .youtube-embed { height: 200px !important; max-height: none !important; aspect-ratio: auto !important; }
 }
+/* Admin Settings */
+.pw-admin-settings{margin-top:8px;border-top:1px solid rgba(220,197,255,.14);padding-top:14px}
+.pw-admin-heading{display:grid;gap:5px;margin-bottom:6px}
+.pw-admin-heading strong{font-size:13px;color:#f0e9fa}
+.pw-admin-heading>span:last-child{font-size:10px;color:#a99eb8}
+.pw-admin-settings small{font-weight:400;color:#a99eb8}
+.pw-toggle:disabled{opacity:.45;cursor:not-allowed}
+.pw-admin-warning{flex-direction:column}
+.pw-admin-warning div{display:flex;gap:12px;align-items:center}
+.pw-admin-message{margin:8px 0 0;font-size:11px}
+.pw-admin-message.success{color:#c9b3f2}
+.pw-admin-message.error{color:#ffb1c1}
+
+/* Phase D.3: offer of a different video the YouTube player is playing. It sits above the player bar, right of
+   the sidebar where there is one, and clear of the dock while the dock keeps its default place: beside it on
+   wider screens and in landscape, above it on phones. Where there is not room for that it stays usable
+   (at least 240px wide, at least 160px of height) and may overlap the dock. */
+.iframe-candidate { --pw-prompt-left: 16px; --pw-prompt-bottom: calc(var(--pw-dock-bar-clearance, 108px) + 4px); --pw-prompt-reserve: var(--pw-dock-side-reserve, 0px); position: fixed; z-index: 46; left: var(--pw-prompt-left); bottom: var(--pw-prompt-bottom); width: min(340px, calc(100vw - 32px), max(240px, calc(100vw - var(--pw-prompt-left) - 16px - var(--pw-prompt-reserve)))); max-height: calc(100vh - var(--pw-prompt-bottom) - 16px); max-height: calc(100dvh - var(--pw-prompt-bottom) - 16px); overflow-y: auto; display: grid; gap: 6px; padding: 12px 14px; border-radius: 12px; border: 1px solid rgba(186,145,255,.35); background: #211a2e; box-shadow: 0 12px 36px #0009; font-size: 12px; }
+@media (max-width: 760px) {
+  .app-shell[data-dock-layout="stack"] .iframe-candidate { --pw-prompt-reserve: 0px; --pw-prompt-bottom: max(calc(var(--pw-dock-bar-clearance, 108px) + 4px), min(var(--pw-dock-scroll-reserve, 0px), calc(100dvh - 176px))); }
+}
+@media (min-width: 761px) { .iframe-candidate { --pw-prompt-left: 231px; } }
+@media (min-width: 1051px) { .iframe-candidate { --pw-prompt-left: 264px; } }
+.iframe-candidate strong { font-size: 13px; }
+.iframe-candidate-track { color: #e6dff0; overflow-wrap: anywhere; }
+.iframe-candidate-note { color: #a99eb8; font-size: 11px; }
+.iframe-candidate-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 4px; }
+.iframe-candidate-actions button { min-height: 36px; }

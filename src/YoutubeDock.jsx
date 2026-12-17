@@ -32,7 +32,8 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     const shell = panel?.closest('.app-shell');
     const topbar = shell?.querySelector('.topbar');
     const minLeft = 8 + inset('--pw-safe-left');
-    const minTop = 8 + inset('--pw-safe-top');
+    // In landscape Now Playing the dock stays below the overlay's Like and Queue buttons.
+    const minTop = (layoutStateRef.current.playerExpanded && isSideDockLayout() ? 56 : 8) + inset('--pw-safe-top');
     const maxLeft = Math.max(minLeft, innerWidth - width - 8 - inset('--pw-safe-right'));
     // The dock may sit anywhere on screen. Only the playback bar is kept clear, and Now Playing covers that.
     const barClearance = shell?.dataset.playerExpanded === 'true' ? 8 + inset('--pw-safe-bottom') : playbackBarClearance(shell, inset('--pw-safe-bottom'));
@@ -62,6 +63,10 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     const rect = panel.getBoundingClientRect();
     shell.style.setProperty('--pw-dock-side-reserve', `${reserving ? Math.ceil(panel.offsetWidth || rect.width) + 16 : 0}px`);
     shell.style.setProperty('--pw-dock-scroll-reserve', `${reserving && rect.height > 0 ? Math.max(0, Math.ceil(innerHeight - rect.top)) + 8 : 0}px`);
+    // The dock's box, and whether it is hidden, in its default place, or placed by the user, for overlays
+    // that must stay clear of it (the different-YouTube-video prompt). Read-only for the dock itself.
+    shell.dataset.dockPlacement = !visible ? 'hidden' : reserving ? 'default' : 'moved';
+    for (const side of ['left', 'top', 'right', 'bottom']) shell.style.setProperty(`--pw-dock-box-${side}`, `${Math.round(rect[side])}px`);
   };
 
   // Clamp the position the user chose (requestedLeft/Top) to the current layout. Clamping from the

@@ -4,11 +4,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./supabaseClient', () => {
   const session = { user: { id: 'test-user' } };
-  const query = { select: () => query, eq: () => query, order: () => query, insert: () => query,
+  const query = { select: () => query, eq: () => query, order: () => query, insert: () => query, upsert: () => query,
     maybeSingle: async () => ({ data: null }), then: resolve => resolve({ data: [], error: null }) };
+  // Shared provider switches, all on.
+  const providerSettings = { select: async () => ({ data: ['jiosaavn', 'gaana', 'youtube'].map(provider_id => ({ provider_id, enabled: true })), error: null }) };
   return { supabase: {
     auth: { getSession: async () => ({ data: { session } }), onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }) },
-    from: () => query,
+    from: table => (table === 'pw_provider_settings' ? providerSettings : query),
   } };
 });
 const { default: App } = await import('./App.jsx');
