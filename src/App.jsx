@@ -180,6 +180,7 @@ const [loginError, setLoginError] = useState('');
   const diagnosticsRef = useRef(null);
   const pointerDiagnosticsRef = useRef(null);
   const diagnosticsDownloadRef = useRef(null);
+  const reportProblemRef = useRef(null);
   const localDiagnosticsOptIn = import.meta.env.DEV && import.meta.env.VITE_PW_DIAGNOSTICS === '1';
   const isVercelPreview = import.meta.env.PROD && /\.vercel\.app$/i.test(window.location.hostname) && window.location.hostname !== 'purplewave-music-player.vercel.app';
   const previewDiagnosticsEnabled = shouldEnableDiagnostics({ isProduction: import.meta.env.PROD, hostname: window.location.hostname, search: window.location.search, localOptIn: localDiagnosticsOptIn });
@@ -219,9 +220,12 @@ const [loginError, setLoginError] = useState('');
     return () => { removeRuntimeListeners(); document.removeEventListener('visibilitychange', visibility); window.removeEventListener('online', network); window.removeEventListener('offline', network); window.removeEventListener('resize', resize); window.visualViewport?.removeEventListener('resize', resize); window.removeEventListener('orientationchange', resize); window.removeEventListener('focus', focus); window.removeEventListener('blur', blur); };
   }, []);
   useEffect(() => {
-    if (!diagnosticsRef.current || !diagnosticsDownloadRef.current) return;
-    return attachDiagnosticsDownload(diagnosticsRef.current, diagnosticsDownloadRef.current, () => ({ playbackMode, roomReady, roomStatus, playerReady, currentVideoId: current?.id || null, playing, viewport: { width: window.innerWidth, height: window.innerHeight }, dock: { hidden: youtubeDock.hidden, side: youtubeDock.side, left: youtubeDock.left, top: youtubeDock.top } }));
-  }, [settingsOpen, playbackMode, roomReady, roomStatus, playerReady, current?.id, playing, youtubeDock]);
+    if (!diagnosticsRef.current) return;
+    const buttons = [diagnosticsDownloadRef.current, reportProblemRef.current].filter(Boolean);
+    const context = () => ({ playbackMode, roomReady, roomStatus, playerReady, currentVideoId: current?.id || null, playing, viewport: { width: window.innerWidth, height: window.innerHeight }, dock: { hidden: youtubeDock.hidden, side: youtubeDock.side, left: youtubeDock.left, top: youtubeDock.top } });
+    const detach = buttons.map(button => attachDiagnosticsDownload(diagnosticsRef.current, button, context));
+    return () => detach.forEach(remove => remove());
+  }, [session?.user?.id, settingsOpen, playbackMode, roomReady, roomStatus, playerReady, current?.id, playing, youtubeDock]);
 
 
 
@@ -773,7 +777,10 @@ const handleLogin = async (e) => {
     password: loginPassword,
   });
 
-  if (error) setLoginError(error.message);
+  if (error) {
+    diagnosticsRef.current?.record('auth', 'sign-in-failed', { code: error.code || null, status: error.status || null });
+    setLoginError(error.message);
+  }
   else setLoginPassword('');
 };
 
@@ -1287,7 +1294,7 @@ if (!session) {
         <nav className="playlist-nav">
           {playlists.map(p => <button className="nav-link" key={p.id} onClick={() => { setActiveView(`playlist:${p.id}`); setMobileNav(false); }}><ListMusic size={18}/>{p.name}</button>)}
         </nav>
-        <div className="sidebar-bottom"><div className="sound-orb"><Headphones size={22}/></div><strong>Your sound, your space.</strong><span>Find your next favorite.</span></div>
+        <div className="sidebar-bottom"><div className="sound-orb"><Headphones size={22}/></div><strong>Your sound, your space.</strong><span>Find your next favorite.</span></div>{previewDiagnosticsEnabled && <button ref={reportProblemRef} type="button" className="nav-link" title="Saves a report file to send to whoever invited you">Report a problem (saves a file)</button>}
       </aside>
 
       <main className="main-area">
