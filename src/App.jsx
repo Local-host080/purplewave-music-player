@@ -324,12 +324,14 @@ useEffect(() => {
       const knownTrack = [...demoTracks, ...results].find(
         (track) => track.id === row.current_video_id
       );
-      setCurrent(knownTrack || {
+      // The room carries only the video ID, so keep the details already showing for that video.
+      // `results` here can be stale, and a room echo of our own search pick would lose its title.
+      setCurrent((shown) => knownTrack || (shown?.id === row.current_video_id ? shown : {
         id: row.current_video_id,
         title: 'Shared YouTube song',
         artist: 'PurpleWave Together',
         duration: 'YouTube',
-      });
+      }));
     }
 
     const savedPosition = Math.max(0, Number(row.playback_position) || 0);
