@@ -76,9 +76,11 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     if (prev.hidden) return prev;
     // A saved left/top without a request is an earlier automatic placement, not the user's choice.
     const automatic = isSideDockLayout() && prev.requestedLeft == null;
+    // Back outside the side column, a placement made for it gives way to the CSS anchor again.
+    if (prev.auto && prev.requestedLeft == null && !isSideDockLayout()) return { ...prev, left: null, top: null, auto: false };
     if (!automatic && (prev.left === null || prev.top === null)) return prev;
     const next = automatic ? clamp(innerWidth, innerHeight) : clamp(prev.requestedLeft ?? prev.left, prev.requestedTop ?? prev.top);
-    return next.left === prev.left && next.top === prev.top ? prev : { ...prev, ...next };
+    return next.left === prev.left && next.top === prev.top ? prev : { ...prev, ...next, ...(automatic && { auto: true }) };
   };
 
   const handleKeyDown = event => {

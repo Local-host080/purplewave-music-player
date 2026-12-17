@@ -451,6 +451,15 @@ describe('YoutubeDock protected regions (#36)', () => {
     await waitFor(() => expect(readDock().left).toBe(734 - panel.offsetWidth - 8));
   });
 
+  it('returns a never-moved dock to its default place after rotating back to portrait', async () => {
+    setViewport(844, 390);
+    render(<Harness view="Search" initial={defaultDock} />);
+    await waitFor(() => expect(readDock().left).not.toBeNull());
+    setViewport(390, 844);
+    fireEvent(window, new Event('orientationchange'));
+    await waitFor(() => expect(readDock()).toMatchObject({ left: null, top: null }));
+  });
+
   it('keeps swipe-away to the right edge working in the landscape column', async () => {
     setViewport(667, 375);
     render(<Harness view="Search" initial={defaultDock} />);
