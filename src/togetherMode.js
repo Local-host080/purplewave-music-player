@@ -79,6 +79,7 @@ export const ROOM_STATUS_TEXT = {
   timeout: 'Together room check timed out, retrying...',
   unavailable: 'Together room unavailable',
   disconnected: 'Together room disconnected',
+  liveUnavailable: 'Together room live updates unavailable',
 };
 
 /** Resolve a Supabase room lookup to { kind, row }, converting hangs and thrown errors into results. */
