@@ -2,7 +2,8 @@
 
 ## Off switch
 
-One setting covers JioSaavn and Gaana together. YouTube cannot be switched off.
+One device setting covers JioSaavn and Gaana together; it never covers YouTube. Admins also have
+shared switches for all three providers (see "Admin provider switches" below).
 
 | Layer | How to stop | Effect | Status |
 |---|---|---|---|
@@ -10,21 +11,21 @@ One setting covers JioSaavn and Gaana together. YouTube cannot be switched off.
 | Build | Leave `VITE_JIOSAAVN_API_BASE` / `VITE_GAANA_API_BASE` unset | All users, needs redeploy | Phase 3–4 |
 | Hosting | Disable the Cloudflare Worker | All users, no redeploy; the app falls back | Phase 3 |
 
-A switch that stops **both people's** devices with one tap needs shared state in Supabase.
-That is a migration proposal for owner review, not part of the current structure.
+The shared Admin switches in Supabase now stop a provider on every device; see below.
 
 ## Structure (`src/providers/`)
 
 | File | Role |
 |---|---|
 | `providerManager.js` | Priority order, fallback, timeouts, outage cooldown, cancellation |
-| `providerSettings.js` | Off switch |
+| `providerSettings.js` | Device off switch, combined with the shared Admin switches |
+| `globalProviderSettings.js` | Loads the shared Admin switches; falls back to the last saved copy; unknown means off |
 | `trackModel.js` | Track shape, ID parsing, matching, de-duplication |
 | `providerError.js` | Shared error with `code` and `provider` |
 | `youtubeAdapter.js` | Wraps the existing `youtubeProvider.js` |
 | `jiosaavnProvider.js`, `gaanaProvider.js` | Placeholders that report "not configured" |
 
-Nothing in the UI imports the manager yet, so the app behaves as before.
+The app uses the manager to decide which providers are usable (see "Admin provider switches").
 
 ## Phases
 
@@ -82,3 +83,74 @@ A replacement source has to provide playback through an official API or player.
   expected.
 
 Neither is a replacement for mainstream music. Staying with YouTube is the recommendation.
+
+## Admin provider switches (Admin work, Phases 1–4, December 2026)
+
+These phases are separate from the numbered phases above.
+
+| Phase | Work | Status |
+|---|---|---|
+| 1 | `globalProviderSettings.js`: shared switches, saved copy, fail-safe | Done |
+| 2 | Supabase proposal `supabase/proposals/20261214_admin_provider_switches*.sql` | Applied to Test_purplewave only |
+| 3 | `AdminSettings.jsx`: Admin-only switches, verified by `pw_is_admin` | Done; browser-checked with 4 accounts |
+| 4 | Switches gate the real search and playback path | Done; see below |
+
+### How the switches reach playback
+
+A provider is usable only when it is configured, its shared Admin switch is on, and (for JioSaavn
+and Gaana) its device switch is on. `App.jsx` asks `providerManager.activeProviderIds()`, in the
+fixed order JioSaavn → Gaana → YouTube. JioSaavn and Gaana report "not configured", so today the
+answer is either `['youtube']` or nothing.
+
+When YouTube is not usable, song taps, play/pause, Next/Previous, queue, autoplay, search and
+incoming room updates do not start YouTube, and nothing is published to the room. When it is
+usable, the existing YouTube path runs unchanged.
+
+Shared switches load on sign-in, when the tab becomes visible, and after an Admin change. If a
+load fails, the last saved copy is used; with no saved copy every provider stays off.
+
+### Why real song taps do not use `play()`
+
+Browsers only let a page start media during **user activation**: inside the click or tap handler,
+or for a short time after it. iOS Safari is the strictest. `playTrack`, `togglePlay` and
+`startRemotePlayback` therefore call the official player's `loadVideoById()` / `playVideo()`
+synchronously in the handler.
+
+`providerManager.play()` awaits `resolvePlayback()` and, for providers other than the track's own,
+a network search before it calls `startPlayback()`. Playback would start after one or more awaits,
+and after a network round trip the activation may have expired, leaving a blocked start on phones.
+With YouTube the only playable provider there is also nothing to fall back to. The synchronous path
+is kept deliberately; `play()` (fallback, timeouts, cooldowns, cancellation) is used only by its
+own tests and the preview test panel.
+
+### Future design: `playFromGesture()`
+
+Needed once a second provider can really play. Not built.
+
+1. **Decide synchronously.** In the tap handler, take the first usable provider in priority order
+   that can start **without a network call**: the track's own provider, or a match already cached
+   from search (Phase 7 stored IDs). Resolution must be cached ahead of time; nothing is awaited.
+2. **Start synchronously.** Call that provider's start function inside the handler: `audio.play()`
+   on one shared `<audio>` element, or `loadVideoById()` on the YouTube player.
+3. **Unlock the other engine in the same handler.** If the start can fail over to another engine,
+   prime it during the same gesture (for example `audio.play()` then `audio.pause()` on the shared
+   element) so a later asynchronous start is allowed. YouTube iframe playback cannot be primed this
+   way; a fallback *to* YouTube may still need one more tap, which the existing tap-to-start prompt
+   already covers.
+4. **Fall back asynchronously.** Hand the started attempt to the manager's existing loop
+   (`step()`, timeouts, cooldowns, `AbortController`) as attempt one. If it fails, continue with
+   the next usable provider exactly as `play()` does today.
+5. **Report honestly.** If the browser refuses a start (`autoplay_blocked`), stop and show the
+   tap-to-start prompt instead of trying other providers.
+6. **Together Mode.** Publish the room command only after a provider confirms playback, and publish
+   only provider-independent state (the shared song), so both devices can choose providers locally.
+
+### Known blocker for Together Mode tests on Test_purplewave
+
+`src/roomAuthorization.js` hard-codes the two **production** account IDs. Test_purplewave's room
+policies and `pw_publish_room_command` allow its own two tester accounts, whose IDs differ. Against
+Test_purplewave the app therefore shows "Not authorized for this room" for both testers, and
+Together Mode cannot be tested end to end from a test build. This is a test-environment mismatch,
+not a production defect; it was left unchanged. Fixing it (for example, an environment-specific
+allowlist) needs separate owner approval.
+
