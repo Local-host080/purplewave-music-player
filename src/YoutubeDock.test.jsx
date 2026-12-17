@@ -629,3 +629,74 @@ describe('YoutubeDock fixes from the 13 Dec iOS recording', () => {
     expect(await stylesheet()).toMatch(/@media \(max-width: 760px\), \(pointer: coarse\) \{\s*\.search-box input, \.login-form input \{ font-size: 16px; \}/);
   });
 });
+
+// Phase D.2: in landscape Now Playing the dock must stay below the overlay's Like and Queue buttons.
+describe('landscape Now Playing minimum top', () => {
+  const size = (width, height) => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
+  };
+  const topDock = { left: 300, top: 9, requestedLeft: 300, requestedTop: 9, hidden: false, side: 'right' };
+
+  it('moves a dock placed at the top down to 56px while Now Playing is open, and back after', async () => {
+    size(734, 343);
+    const { rerender } = render(<Harness view="Explore" initial={topDock} />);
+    await waitFor(() => expect(readDock().top).toBe(9));
+    rerender(<Harness view="Explore" initial={topDock} expanded />);
+    await waitFor(() => expect(readDock().top).toBe(56));
+    rerender(<Harness view="Explore" initial={topDock} />);
+    await waitFor(() => expect(readDock().top).toBe(9));
+  });
+
+  it('keeps the 8px minimum in portrait Now Playing', async () => {
+    size(390, 844);
+    render(<Harness view="Explore" initial={topDock} expanded />);
+    await waitFor(() => expect(readDock().top).toBe(9));
+  });
+});
+
+describe('dock box published for the YouTube video prompt (Phase D.3 4.2)', () => {
+  const shell = () => document.querySelector('.app-shell');
+  const box = () => Object.fromEntries(['left', 'top', 'right', 'bottom'].map(side => [side, shell().style.getPropertyValue(`--pw-dock-box-${side}`)]));
+
+  it('marks a dock in its default place as default, with its measured box', () => {
+    render(<Harness initial={defaultDock} />);
+    expect(shell().dataset.dockPlacement).toBe('default');
+    expect(box()).toEqual({ left: '200px', top: '120px', right: '452px', bottom: '310px' });
+  });
+
+  it('follows a drag: placement becomes moved and the box is the dropped position', async () => {
+    render(<Harness />);
+    expect(shell().dataset.dockPlacement).toBe('default');
+    beginAndMove();
+    pointer(window, 'pointerup', { clientX: 315, clientY: 225 });
+    await waitFor(() => expect(shell().dataset.dockPlacement).toBe('moved'));
+    expect(box()).toEqual({ left: '265px', top: '185px', right: '517px', bottom: '375px' });
+    // Further moves (keyboard) keep it current.
+    fireEvent.keyDown(screen.getByRole('button', { name: /drag youtube player/i }), { key: 'ArrowLeft' });
+    await waitFor(() => expect(readDock().left).not.toBe(265));
+    expect(box().left).toBe(`${readDock().left}px`);
+  });
+
+  it('follows a resize: Watch video and Compact change the box size', async () => {
+    render(<Harness />);
+    beginAndMove();
+    pointer(window, 'pointerup', { clientX: 315, clientY: 225 });
+    await waitFor(() => expect(shell().dataset.dockPlacement).toBe('moved'));
+    fireEvent.click(screen.getByRole('button', { name: 'Watch video' }));
+    await waitFor(() => expect(box().right).toBe(`${readDock().left + 394}px`));
+    expect(box().bottom).toBe(`${readDock().top + 260}px`);
+    fireEvent.click(screen.getByRole('button', { name: 'Compact' }));
+    await waitFor(() => expect(box().right).toBe(`${readDock().left + 252}px`));
+    expect(box().bottom).toBe(`${readDock().top + 190}px`);
+  });
+
+  it('marks a swiped-away dock as hidden, and moved again once restored', async () => {
+    render(<Harness />);
+    beginAndMove({ startX: 250, startY: 160, endX: -20, endY: 162 });
+    pointer(window, 'pointerup', { clientX: -20, clientY: 162 });
+    await waitFor(() => expect(shell().dataset.dockPlacement).toBe('hidden'));
+    fireEvent.click(screen.getByRole('button', { name: /bring youtube player back/i }));
+    await waitFor(() => expect(shell().dataset.dockPlacement).not.toBe('hidden'));
+  });
+});

@@ -8,18 +8,12 @@
 //   - after a quota error, further searches fail fast for a cooldown period
 //     instead of spending more requests.
 
+import { ProviderError } from './providerError.js';
+
+export { ProviderError };
 export const YOUTUBE_PROVIDER_ID = 'youtube';
 const SEARCH_ENDPOINT = 'https://www.googleapis.com/youtube/v3/search';
 const QUOTA_REASONS = new Set(['quotaExceeded', 'dailyLimitExceeded', 'rateLimitExceeded', 'userRateLimitExceeded']);
-
-export class ProviderError extends Error {
-  constructor(code, message) {
-    super(message);
-    this.name = 'ProviderError';
-    this.code = code; // 'not_configured' | 'quota_exceeded' | 'unavailable'
-    this.provider = YOUTUBE_PROVIDER_ID;
-  }
-}
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 
@@ -94,19 +88,19 @@ export function createYouTubeProvider({
       res = await fetchImpl(url.toString());
       body = await res.json().catch(() => null);
     } catch {
-      throw new ProviderError('unavailable', 'Could not reach YouTube. Check your connection and try again.');
+      throw new ProviderError('unavailable', 'Could not reach YouTube. Check your connection and try again.', YOUTUBE_PROVIDER_ID);
     }
     if (!res.ok) {
       if (isQuotaError(res.status, body)) {
         quotaBlockedUntil = now() + quotaCooldownMs;
-        throw new ProviderError('quota_exceeded', 'YouTube search has reached its daily limit. Try again later — saved songs and your queue still work.');
+        throw new ProviderError('quota_exceeded', 'YouTube search has reached its daily limit. Try again later — saved songs and your queue still work.', YOUTUBE_PROVIDER_ID);
       }
-      throw new ProviderError('unavailable', 'YouTube search is temporarily unavailable. Please try again.');
+      throw new ProviderError('unavailable', 'YouTube search is temporarily unavailable. Please try again.', YOUTUBE_PROVIDER_ID);
     }
     // A 200 with an unreadable body or no items array is a broken response, not
     // "no results": fail it so it is never cached. An empty items array is valid.
     if (!body || typeof body !== 'object' || !Array.isArray(body.items)) {
-      throw new ProviderError('unavailable', 'YouTube search is temporarily unavailable. Please try again.');
+      throw new ProviderError('unavailable', 'YouTube search is temporarily unavailable. Please try again.', YOUTUBE_PROVIDER_ID);
     }
     return body.items.map(normalizeYouTubeSearchItem).filter(Boolean);
   }
@@ -115,11 +109,11 @@ export function createYouTubeProvider({
     const term = String(query || '').trim();
     const key = normalizeSearchQuery(term);
     if (!key) return [];
-    if (!apiKey) throw new ProviderError('not_configured', 'YouTube search is not configured in this deployment.');
+    if (!apiKey) throw new ProviderError('not_configured', 'YouTube search is not configured in this deployment.', YOUTUBE_PROVIDER_ID);
     const cached = readCache(key);
     if (cached) return cached;
     if (quotaBlockedUntil > now()) {
-      throw new ProviderError('quota_exceeded', 'YouTube search has reached its daily limit. Try again later — saved songs and your queue still work.');
+      throw new ProviderError('quota_exceeded', 'YouTube search has reached its daily limit. Try again later — saved songs and your queue still work.', YOUTUBE_PROVIDER_ID);
     }
     const pending = inFlight.get(key);
     if (pending) return pending;

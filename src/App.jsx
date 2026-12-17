@@ -1,10 +1,20 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
 import { isAllowedRoomUser } from './roomAuthorization.js';
 import { resolveYoutubePlaybackEvent, getPlaybackDisplayState, AUTOPLAY_CONFIRM_MS } from './youtubePlaybackEvents.js';
+import { recordPendingLoad, requestTrackedPlayerVideo, settlePendingLoad, classifyPlayerSample, readSampleVideoId } from './youtubeIframeSelection.js';
+import { choosePromptPlacement } from './iframePromptPlacement.js';
 import { claimRoomEndedEvent, checkRoom, nextRoomRetryDelay, ROOM_STATUS_TEXT } from './togetherMode.js';
 import { createYouTubeProvider } from './providers/youtubeProvider.js';
+import { createYouTubeAdapter } from './providers/youtubeAdapter.js';
+import { createJioSaavnProvider } from './providers/jiosaavnProvider.js';
+import { createGaanaProvider } from './providers/gaanaProvider.js';
+import { createProviderManager } from './providers/providerManager.js';
+import { createProviderSettings } from './providers/providerSettings.js';
+import { createGlobalProviderSettings } from './providers/globalProviderSettings.js';
 import YoutubeDock from './YoutubeDock.jsx';
+import DemoSources from './DemoSources.jsx';
+import AdminSettings from './AdminSettings.jsx';
 import { useBackToClose } from './useBackToClose.js';
 
 import { createDiagnostics, createPointerDiagnostics, detectBrowser, installBrowserDiagnostics, attachDiagnosticsDownload, shouldEnableDiagnostics } from './diagnostics.js';
@@ -43,6 +53,11 @@ const parseDuration = value => {
 
 const APP_SNAPSHOT_KEY = 'purplewave-session-recovery-v1';
 const readAppSnapshot = () => readStore(APP_SNAPSHOT_KEY, {});
+// Whether the YouTube player has begun the loaded video (a seekTo is only safe from then on).
+const hasVideoStarted = player => {
+  const states = window.YT?.PlayerState || {};
+  return [states.PLAYING ?? 1, states.PAUSED ?? 2, states.ENDED ?? 0].includes(player?.getPlayerState?.());
+};
 // Older saves left the first song played out of the queue, which sent Previous to the wrong song.
 const restoreQueue = saved => {
   if (!Array.isArray(saved)) return [];
@@ -97,6 +112,39 @@ const [loginError, setLoginError] = useState('');
   const playerRef = useRef(null);
   const youtubePlayerRef = useRef(null);
   const lastLoadedVideoRef = useRef(null);
+  const lastLoadStartRef = useRef(null);
+  // The latest YouTube load or cue this app asked for (Phase D.3). Recorded only; nothing reads it yet.
+  const pendingLoadRef = useRef(null);
+  // A different video steadily playing in the YouTube player (Phase D.3) is only ever offered to the user:
+  // YouTube does not say whether the user or the player chose it, so nothing changes until they confirm.
+  const iframeSampleRef = useRef(null); // the classifier's candidate from the previous clock sample
+  const dismissedIframeVideoRef = useRef(null); // not offered again while it keeps playing
+  const iframeCandidateTokenRef = useRef(0);
+  const [iframeCandidate, setIframeCandidate] = useState(null);
+  const iframeCandidateRef = useRef(null);
+  iframeCandidateRef.current = iframeCandidate;
+  const iframePromptRef = useRef(null);
+  const [iframePromptPlace, setIframePromptPlace] = useState(null); // null: the usual CSS placement
+  // When the offer goes away with keyboard focus inside it, focus moves to the bar's Play/Pause button
+  // instead of being dropped to the page.
+  const hideIframeOffer = () => {
+    if (document.activeElement?.closest?.('.iframe-candidate')) document.querySelector('.player-bar .play-button')?.focus();
+    iframeCandidateRef.current = null;
+    setIframeCandidate(null);
+  };
+  const clearIframeCandidate = () => {
+    iframeSampleRef.current = null;
+    if (iframeCandidateRef.current) hideIframeOffer();
+  };
+  // Every app-requested load or cue goes through here: it records the load, then calls the player in the
+  // same call, so a tap still starts playback directly. A new load also withdraws any offered video.
+  const requestPlayerVideo = (player, method, videoId, startSeconds) => {
+    clearIframeCandidate();
+    dismissedIframeVideoRef.current = null;
+    return requestTrackedPlayerVideo(pendingLoadRef, player, method, videoId, startSeconds, Date.now());
+  };
+  // True while a finger or mouse holds a seek slider: the slider only previews until it is let go.
+  const seekDragRef = useRef(false);
   // Keep the latest requested track/play intent available to asynchronous YouTube events.
   // A delayed PAUSED event from the previous video must not cancel a new track load.
   const activeVideoIdRef = useRef(current?.id || null);
@@ -110,12 +158,33 @@ const [loginError, setLoginError] = useState('');
   const apiKey = import.meta.env.VITE_YOUTUBE_API_KEY;
   const searchRequestRef = useRef(0);
   const youtubeProvider = useMemo(() => createYouTubeProvider({ apiKey }), [apiKey]);
+  // Which providers may play, in the fixed order JioSaavn → Gaana → YouTube: each needs its
+  // Admin switch (shared, from Supabase) and its device switch on, and must be configured.
+  // JioSaavn and Gaana report "not configured", so only the official YouTube player can be
+  // chosen today. Unknown shared settings leave every provider off.
+  const [globalProviders] = useState(() => createGlobalProviderSettings({ client: supabase }));
+  const [providerSnapshot, setProviderSnapshot] = useState(() => globalProviders.snapshot());
+  const providerManager = useMemo(() => createProviderManager({
+    // The official player needs no key; search reports a missing key on its own.
+    providers: [createJioSaavnProvider(), createGaanaProvider(), createYouTubeAdapter(youtubeProvider, { configured: true })],
+    settings: createProviderSettings({ global: globalProviders }),
+  }), [youtubeProvider, globalProviders]);
+  const youtubeAllowed = providerManager.activeProviderIds().includes('youtube');
+  const providersUnknown = providerSnapshot.source === 'none';
+  const PROVIDERS_UNLOADED_TEXT = 'Music providers could not be loaded. Check your connection and try again.';
+  const playbackBlockedText = providersUnknown ? PROVIDERS_UNLOADED_TEXT : 'Playback is unavailable: an Admin has turned off YouTube, the only provider that can play songs right now.';
+  const searchBlockedText = providersUnknown ? PROVIDERS_UNLOADED_TEXT : 'Search is unavailable: an Admin has turned off YouTube, the only provider that can search right now.';
+  const refreshProviders = () => globalProviders.load().then(() => setProviderSnapshot(globalProviders.snapshot()));
+  const youtubeAllowedBeforeRef = useRef(youtubeAllowed);
+  const iframeSelectionTickRef = useRef(null);
   const diagnosticsRef = useRef(null);
   const pointerDiagnosticsRef = useRef(null);
   const diagnosticsDownloadRef = useRef(null);
   const localDiagnosticsOptIn = import.meta.env.DEV && import.meta.env.VITE_PW_DIAGNOSTICS === '1';
   const isVercelPreview = import.meta.env.PROD && /\.vercel\.app$/i.test(window.location.hostname) && window.location.hostname !== 'purplewave-music-player.vercel.app';
   const previewDiagnosticsEnabled = shouldEnableDiagnostics({ isProduction: import.meta.env.PROD, hostname: window.location.hostname, search: window.location.search, localOptIn: localDiagnosticsOptIn });
+  // Test panel only: local development and Git branch previews, never the live sites.
+  const demoSourcesEnabled = import.meta.env.DEV || (isVercelPreview && window.location.hostname.includes('-git-'));
   if (previewDiagnosticsEnabled && !diagnosticsRef.current) {
     const browser = detectBrowser(navigator.userAgent, navigator);
     const gitRef = import.meta.env.VITE_GIT_COMMIT_REF;
@@ -189,6 +258,8 @@ useEffect(() => {
   let active = true;
   let retryTimer = null;
   let retryAttempt = 0;
+  // Set when Supabase rejects the live room subscription; room reloads must not report "connected" then.
+  let liveUpdatesFailed = false;
 
   // Bounded: a hung lookup times out, and failures retry on a fixed schedule before reporting unavailable.
   const refreshRoomState = async () => {
@@ -221,7 +292,7 @@ useEffect(() => {
     // Any authoritative row proves the room is reachable, including a duplicate of the row already
     // applied. Setting this only after the sequence checks left a reconnect's refresh stuck on
     // "Checking Together room..." until the next room command (#36).
-    setRoomStatus(ROOM_STATUS_TEXT.connected);
+    setRoomStatus(liveUpdatesFailed ? ROOM_STATUS_TEXT.liveUnavailable : ROOM_STATUS_TEXT.connected);
     setRoomReady(true);
 
     // Ignore duplicate or out-of-order room events. The database assigns each
@@ -302,6 +373,19 @@ useEffect(() => {
         },
         (payload) => applyRoomState(payload.new)
       )
+      // Supabase confirms the channel join first and reports a rejected postgres_changes subscription
+      // (for example, pw_room missing from the supabase_realtime publication) only as a system message.
+      .on('system', {}, (payload) => {
+        if (!active || payload?.extension !== 'postgres_changes') return;
+        diagnosticsRef.current?.record('together', 'live-updates', { status: payload.status || null });
+        if (payload.status === 'error') {
+          liveUpdatesFailed = true;
+          setRoomStatus(ROOM_STATUS_TEXT.liveUnavailable);
+        } else if (payload.status === 'ok' && liveUpdatesFailed) {
+          liveUpdatesFailed = false;
+          setRoomStatus(ROOM_STATUS_TEXT.connected);
+        }
+      })
       .subscribe((status) => {
         diagnosticsRef.current?.record('together', 'channel-status', { status });
         if (status === 'SUBSCRIBED') {
@@ -384,10 +468,12 @@ async function publishRoomCommand(track, position, shouldPlay, commandType) {
   }
 }
 
-async function publishRoomState(track, shouldPlay, commandType = 'playback') {
+// positionOverride: a known start position (a confirmed YouTube video keeps playing where it was).
+async function publishRoomState(track, shouldPlay, commandType = 'playback', positionOverride = null) {
   if (!session?.user?.id) return;
-  const position = track?.id === current?.id && youtubePlayerRef.current
-    ? Number(youtubePlayerRef.current.getCurrentTime?.() || 0) : 0;
+  const position = positionOverride !== null ? positionOverride
+    : track?.id === current?.id && youtubePlayerRef.current
+      ? Number(youtubePlayerRef.current.getCurrentTime?.() || 0) : 0;
   if (playbackMode === 'personal') {
     const { error } = await supabase.from('pw_personal_playback').upsert({
       user_id: session.user.id, current_video_id: track?.id || null,
@@ -408,14 +494,41 @@ function sendYouTubeCommand(command) {
   if (command === 'pauseVideo') player.pauseVideo?.();
 }
 
+// Load the shared provider switches on sign-in and when the tab comes back into view.
+useEffect(() => {
+  if (!session) return undefined;
+  let active = true;
+  const refresh = () => globalProviders.load().then(() => { if (active) setProviderSnapshot(globalProviders.snapshot()); });
+  refresh();
+  const onVisible = () => { if (document.visibilityState === 'visible') refresh(); };
+  document.addEventListener('visibilitychange', onVisible);
+  return () => { active = false; document.removeEventListener('visibilitychange', onVisible); };
+}, [Boolean(session), globalProviders]);
+
+// YouTube switched off while in use: stop locally. Nothing is published, so one device
+// cannot pause the room for the other member.
+useEffect(() => {
+  const wasAllowed = youtubeAllowedBeforeRef.current;
+  youtubeAllowedBeforeRef.current = youtubeAllowed;
+  if (!wasAllowed || youtubeAllowed) return;
+  diagnosticsRef.current?.record('playback', 'provider-disabled', { provider: 'youtube', source: providerSnapshot.source });
+  playbackIntentRef.current = false;
+  youtubePlayerRef.current?.pauseVideo?.();
+  setPlaying(false);
+  setToast(playbackBlockedText);
+}, [youtubeAllowed]);
+
 // Load YouTube's official IFrame Player API and create one player per device.
 useEffect(() => {
   if (!session) return;
 
   const createPlayer = () => {
     if (!window.YT?.Player || !playerRef.current || youtubePlayerRef.current) return;
+    const initialVideoId = current?.id || demoTracks[0].id;
+    clearIframeCandidate();
+    recordPendingLoad(pendingLoadRef, initialVideoId, Date.now());
     youtubePlayerRef.current = new window.YT.Player('purplewave-youtube-player', {
-      videoId: current?.id || demoTracks[0].id,
+      videoId: initialVideoId,
       playerVars: {
         enablejsapi: 1,
         origin: window.location.origin,
@@ -497,6 +610,7 @@ useEffect(() => {
     youtubePlayerRef.current?.destroy?.();
     youtubePlayerRef.current = null;
     lastLoadedVideoRef.current = null;
+    clearIframeCandidate();
     setPlayerReady(false);
   };
 }, [Boolean(session)]);
@@ -504,22 +618,23 @@ useEffect(() => {
 // Load a changed track. Remote playback may need one local tap on mobile.
 useEffect(() => {
   const player = youtubePlayerRef.current;
-  if (!playerReady || !player || !current?.id) return;
+  if (!playerReady || !player || !current?.id || !youtubeAllowed) return;
   if (lastLoadedVideoRef.current === current.id) return;
 
   const startSeconds = Math.max(0, Number(playbackPosition) || 0);
   lastLoadedVideoRef.current = current.id;
+  lastLoadStartRef.current = { videoId: current.id, startSeconds };
   setPlayerError('');
   if (playing && typeof player.loadVideoById === 'function') {
     // Leave needsUserPlay alone: the play/pause effect below re-runs for the new video and flags a
     // blocked start only if PLAYING has not arrived after its grace period. Setting it here marked every
     // next-track load as blocked and flashed Play in the bar until the iframe reported PLAYING.
-    player.loadVideoById({ videoId: current.id, startSeconds });
+    requestPlayerVideo(player, 'load', current.id, startSeconds);
   } else if (typeof player.cueVideoById === 'function') {
-    player.cueVideoById({ videoId: current.id, startSeconds });
+    requestPlayerVideo(player, 'cue', current.id, startSeconds);
     setNeedsUserPlay(false);
   }
-}, [playerReady, current?.id, playbackPosition, playing]);
+}, [playerReady, current?.id, playbackPosition, playing, youtubeAllowed]);
 
 // Apply a remote seek even when this device already has the same YouTube video loaded.
 // This uses the official IFrame API and does not alter or hide the YouTube player.
@@ -529,7 +644,18 @@ useEffect(() => {
 
   const player = youtubePlayerRef.current;
   if (lastLoadedVideoRef.current === remoteSeekRequest.videoId) {
-    player.seekTo?.(Math.max(0, Number(remoteSeekRequest.position) || 0), true);
+    const position = Math.max(0, Number(remoteSeekRequest.position) || 0);
+    const started = hasVideoStarted(player);
+    const loadStart = lastLoadStartRef.current?.videoId === remoteSeekRequest.videoId ? lastLoadStartRef.current.startSeconds : null;
+    if (started) {
+      player.seekTo?.(position, true);
+    } else if (loadStart === null || Math.abs(position - loadStart) >= 2) {
+      // A seekTo sent before the video has started throws the load away and YouTube plays from 0:00,
+      // which restarted a device that rejoined after a refresh. Reload at the room position instead.
+      lastLoadStartRef.current = { videoId: remoteSeekRequest.videoId, startSeconds: position };
+      if (playbackIntentRef.current) requestPlayerVideo(player, 'load', remoteSeekRequest.videoId, position);
+      else requestPlayerVideo(player, 'cue', remoteSeekRequest.videoId, position);
+    }
   }
   setRemoteSeekRequest(null);
 }, [remoteSeekRequest, playerReady, current?.id]);
@@ -538,6 +664,8 @@ useEffect(() => {
 useEffect(() => {
   const player = youtubePlayerRef.current;
   if (!playerReady || !player || !current?.id) return;
+  // A room update can ask to play while YouTube is off here: stay silent and do not prompt.
+  if (playing && !youtubeAllowed) return;
   if (playing) {
     player.playVideo?.();
     // getPlayerState() is still UNSTARTED/BUFFERING right after playVideo(), so checking it immediately
@@ -550,17 +678,86 @@ useEffect(() => {
     player.pauseVideo?.();
     setNeedsUserPlay(false);
   }
-}, [playerReady, playing, current?.id]);
+}, [playerReady, playing, current?.id, youtubeAllowed]);
 
 // Keep the local time display fresh without writing to the database every second.
 useEffect(() => {
   const timer = window.setInterval(() => {
     const player = youtubePlayerRef.current;
-    if (player?.getCurrentTime) setCurrentTime(player.getCurrentTime() || 0);
+    if (player?.getCurrentTime && !seekDragRef.current) setCurrentTime(player.getCurrentTime() || 0);
     if (player?.getDuration) setTrackDuration(player.getDuration() || 0);
+    iframeSelectionTickRef.current?.();
   }, 500);
   return () => window.clearInterval(timer);
 }, []);
+
+// Samples the player on the clock above. Two consecutive samples of the same other video, playing and
+// moving forward, outside any app-requested load, make it a candidate; it is then offered, not adopted.
+const IFRAME_SAMPLE_MAX_GAP_MS = 1500;
+iframeSelectionTickRef.current = () => {
+  const player = youtubePlayerRef.current;
+  const allowed = youtubeAllowed === true && !providersUnknown;
+  if (!player || !playerReady || !allowed || document.visibilityState === 'hidden') { clearIframeCandidate(); return; }
+  const data = player.getVideoData?.() || {};
+  const sample = { at: Date.now(), state: player.getPlayerState?.(), dataVideoId: data.video_id, videoUrl: player.getVideoUrl?.(), currentTime: Number(player.getCurrentTime?.()) };
+  const playingState = window.YT?.PlayerState;
+  pendingLoadRef.current = settlePendingLoad(pendingLoadRef.current, sample, { playingState });
+  const { result, candidate } = classifyPlayerSample(iframeSampleRef.current, sample, {
+    youtubeAllowed: allowed, activeVideoId: activeVideoIdRef.current, pendingLoad: pendingLoadRef.current,
+    playingState, maxSampleGapMs: IFRAME_SAMPLE_MAX_GAP_MS,
+  });
+  iframeSampleRef.current = candidate;
+  const sampledId = readSampleVideoId(sample).videoId;
+  if (sampledId && sampledId !== dismissedIframeVideoRef.current) dismissedIframeVideoRef.current = null;
+  const shown = iframeCandidateRef.current;
+  // An offer is withdrawn once the player shows anything else, including the app's own song.
+  if (shown && (sampledId !== shown.videoId || shown.forActiveVideoId !== activeVideoIdRef.current)) {
+    hideIframeOffer();
+    return;
+  }
+  if (result !== 'confirm' || shown || candidate.videoId === dismissedIframeVideoRef.current) return;
+  // Offer it only with a title to show: from PurpleWave's own lists, or from the player for this same video.
+  const id = candidate.videoId;
+  const known = [...demoTracks, ...results, ...queue, ...liked, ...recent].find(t => t.id === id && t.title);
+  const playerTitle = data.video_id === id && typeof data.title === 'string' ? data.title.trim() : '';
+  if (!known && !playerTitle) return;
+  const track = known || { id, title: playerTitle, artist: typeof data.author === 'string' ? data.author.trim() : '', duration: 'YouTube', thumbnail: thumb(id) };
+  iframeCandidateTokenRef.current += 1;
+  const next = { videoId: id, track, forActiveVideoId: activeVideoIdRef.current, token: iframeCandidateTokenRef.current };
+  iframeCandidateRef.current = next;
+  setIframeCandidate(next);
+};
+
+// Withdraw any offer, and require fresh samples, when the tab is hidden or shown again, when the app's
+// song changes, and when YouTube is switched off or its settings are unknown.
+useEffect(() => {
+  const onVisibility = () => clearIframeCandidate();
+  document.addEventListener('visibilitychange', onVisibility);
+  return () => document.removeEventListener('visibilitychange', onVisibility);
+}, []);
+useEffect(() => { clearIframeCandidate(); dismissedIframeVideoRef.current = null; }, [current?.id]);
+// While the offer shows, keep it clear of a dock the user has moved (the dock publishes its box on the
+// shell). A hidden dock or one in its default place keeps the usual CSS placement.
+useLayoutEffect(() => {
+  const prompt = iframePromptRef.current;
+  const shell = prompt?.closest('.app-shell');
+  if (!iframeCandidate || !prompt || !shell) { setIframePromptPlace(null); return undefined; }
+  const update = () => {
+    if (shell.dataset.dockPlacement !== 'moved') { setIframePromptPlace(null); return; }
+    const px = name => parseFloat(shell.style.getPropertyValue(name));
+    const clearance = Number.isFinite(px('--pw-dock-bar-clearance')) ? px('--pw-dock-bar-clearance') : 108;
+    const area = { left: parseFloat(getComputedStyle(prompt).getPropertyValue('--pw-prompt-left')) || 16, top: 16, right: window.innerWidth - 16, bottom: window.innerHeight - clearance - 4 };
+    const dock = { left: px('--pw-dock-box-left'), top: px('--pw-dock-box-top'), right: px('--pw-dock-box-right'), bottom: px('--pw-dock-box-bottom') };
+    const next = choosePromptPlacement(area, dock, { width: Math.min(340, window.innerWidth - 32), height: prompt.scrollHeight }, window.innerHeight);
+    setIframePromptPlace(prev => JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
+  };
+  update();
+  const observer = new MutationObserver(update);
+  observer.observe(shell, { attributes: true, attributeFilter: ['style', 'data-dock-placement'] });
+  window.addEventListener('resize', update);
+  return () => { observer.disconnect(); window.removeEventListener('resize', update); };
+}, [iframeCandidate?.token]);
+useEffect(() => { if (!youtubeAllowed || providersUnknown) clearIframeCandidate(); }, [youtubeAllowed, providersUnknown]);
 
 
 useEffect(() => {
@@ -583,9 +780,12 @@ const handleLogin = async (e) => {
 const handleLogout = async () => {
   await supabase.auth.signOut();
 };
-// Load this account's private preferences and favourites from Supabase.
+// Load this account's private preferences and favourites from Supabase. These tables are owner-scoped
+// by RLS, so every signed-in account loads its own; Together room access is gated separately.
 useEffect(() => {
-  if (!session?.user?.id || !isAllowedRoomUser(session.user.id)) return;
+  if (!session?.user?.id) return;
+  // Only room members can use Together Mode, so everyone else starts in Personal Mode.
+  const defaultMode = isAllowedRoomUser(session.user.id) ? 'together' : 'personal';
   let cancelled = false;
   const loadAccountData = async () => {
     setPreferencesReady(false);
@@ -596,9 +796,9 @@ useEffect(() => {
     if (cancelled) return;
     if (prefsResult.error) console.error('Could not load PurpleWave preferences:', prefsResult.error.message);
     if (prefsResult.data) {
-      setPlaybackMode(prefsResult.data.playback_mode || 'together');
+      setPlaybackMode(prefsResult.data.playback_mode || defaultMode);
       setShareActivity(prefsResult.data.share_activity ?? true);
-    }
+    } else setPlaybackMode(defaultMode);
     if (favoritesResult.error) console.error('Could not load favourites:', favoritesResult.error.message);
     else setLiked((favoritesResult.data || []).map(row => ({ id: row.video_id, title: row.title, artist: row.artist || '', duration: 'YouTube', thumbnail: row.thumbnail || thumb(row.video_id) })));
     setPreferencesReady(true);
@@ -785,13 +985,19 @@ useEffect(() => {
     return tracks;
   }, [activeView, liked, recent, tracks]);
 
-  function playTrack(track) {
+  // startSeconds is 0 for every song tap; only a confirmed YouTube video passes where it is playing.
+  function playTrack(track, startSeconds = 0) {
     diagnosticsRef.current?.record('playback', 'track-request', { videoId: track?.id || null, source: 'local' });
+    if (!youtubeAllowed) {
+      diagnosticsRef.current?.record('playback', 'provider-blocked', { videoId: track?.id || null, providers: providerManager.activeProviderIds() });
+      setToast(playbackBlockedText);
+      return;
+    }
     activeVideoIdRef.current = track.id;
     playbackIntentRef.current = true;
-    setPlaybackPosition(0);
+    setPlaybackPosition(startSeconds);
     setCurrent(track);
-    setCurrentTime(0);
+    setCurrentTime(startSeconds);
     setPlayerError('');
     setPlaying(true);
     // Start from the actual tap handler; this is important on iOS and Android.
@@ -799,16 +1005,59 @@ useEffect(() => {
     if (playerReady && player && typeof player.loadVideoById === 'function') {
       diagnosticsRef.current?.record('youtube', 'autoplay-attempt', { videoId: track.id, source: 'track-selection' });
       lastLoadedVideoRef.current = track.id;
-      player.loadVideoById({ videoId: track.id, startSeconds: 0 });
+      requestPlayerVideo(player, 'load', track.id, startSeconds);
       setNeedsUserPlay(false);
     } else {
       setNeedsUserPlay(true);
     }
-    publishRoomState(track, true, 'track');
-    setQueue(prev => prev.length ? prev : tracks);
+    publishRoomState(track, true, 'track', startSeconds);
+    // A queue holding only songs added before anything played would loop Next on them; play this song,
+    // then the queued ones, then the rest of the library.
+    setQueue(prev => !prev.length ? tracks : prev.some(t => t.id === track.id) ? prev
+      : [track, ...prev, ...tracks.filter(t => t.id !== track.id && !prev.some(q => q.id === t.id))]);
+  }
+  // The user chose the offered video: play it through the same path as tapping a song (provider gate,
+  // queue, Personal saving or room command). Refused if the offer is stale: replaced, for an older song,
+  // or no longer what the player shows.
+  function confirmIframeCandidate(token) {
+    const offer = iframeCandidateRef.current;
+    const player = youtubePlayerRef.current;
+    const showing = readSampleVideoId({ dataVideoId: player?.getVideoData?.()?.video_id, videoUrl: player?.getVideoUrl?.() }).videoId;
+    const fresh = offer && offer.token === token && offer.forActiveVideoId === activeVideoIdRef.current && showing === offer.videoId;
+    diagnosticsRef.current?.record('playback', 'iframe-video-confirm', { videoId: offer?.videoId || null, fresh: Boolean(fresh) });
+    clearIframeCandidate();
+    // Carry on from where the video is now, read in this same tap.
+    const time = Number(player?.getCurrentTime?.());
+    if (fresh) playTrack(offer.track, Number.isFinite(time) && time > 0 ? time : 0);
+  }
+  function dismissIframeCandidate(token) {
+    const offer = iframeCandidateRef.current;
+    if (offer && offer.token === token) dismissedIframeVideoRef.current = offer.videoId;
+    clearIframeCandidate();
+  }
+  function pauseForDemo() {
+    playbackIntentRef.current = false;
+    youtubePlayerRef.current?.pauseVideo?.();
+    setPlaying(false);
+  }
+  // Plays the current song and resolves only once the iframe reports PLAYING.
+  function playForDemo(signal) {
+    playTrack(current);
+    return new Promise(resolve => {
+      const timer = setInterval(() => {
+        const player = youtubePlayerRef.current;
+        const videoId = player?.getVideoData?.()?.video_id;
+        if (player?.getPlayerState?.() !== window.YT?.PlayerState?.PLAYING || (videoId && videoId !== current.id)) return;
+        clearInterval(timer);
+        resolve();
+      }, 250);
+      signal.addEventListener('abort', () => clearInterval(timer), { once: true });
+    });
   }
   function togglePlay() {
     if (!current) return;
+    // Nothing plays here while YouTube is off, so neither play nor pause is sent to the room.
+    if (!youtubeAllowed) { setToast(playbackBlockedText); return; }
     // Desired state is already "playing" but the browser blocked the start: this tap starts it.
     if (getPlaybackDisplayState({ playing, needsUserPlay }).toggleAction === 'start') {
       diagnosticsRef.current?.record('playback', 'play-pause-request', { videoId: current.id, nextPlaying: true, mode: playbackMode, awaitingTap: true });
@@ -826,7 +1075,7 @@ useEffect(() => {
         diagnosticsRef.current?.record('youtube', 'autoplay-attempt', { videoId: current.id, source: 'user-action', userGesture: true });
         if (lastLoadedVideoRef.current !== current.id) {
           lastLoadedVideoRef.current = current.id;
-          player.loadVideoById?.({ videoId: current.id, startSeconds: Math.max(0, currentTime || playbackPosition || 0) });
+          requestPlayerVideo(player, 'load', current.id, Math.max(0, currentTime || playbackPosition || 0));
           setNeedsUserPlay(false);
         } else {
           player.playVideo?.();
@@ -846,13 +1095,14 @@ useEffect(() => {
     const player = youtubePlayerRef.current;
     // Before onReady the player ignores commands; marking the track as loaded then would leave the old video up.
     if (!playerReady || !player || !current?.id) return;
+    if (!youtubeAllowed) { setToast(playbackBlockedText); return; }
     activeVideoIdRef.current = current.id;
     playbackIntentRef.current = true;
     diagnosticsRef.current?.record('youtube', 'autoplay-attempt', { videoId: current.id, source: 'together-remote', userGesture: true });
     // This function is called directly from the visible button click.
     if (lastLoadedVideoRef.current !== current.id) {
       lastLoadedVideoRef.current = current.id;
-      player.loadVideoById?.({ videoId: current.id, startSeconds: Math.max(0, Number(playbackPosition) || 0) });
+      requestPlayerVideo(player, 'load', current.id, Math.max(0, Number(playbackPosition) || 0));
     } else {
       player.playVideo?.();
     }
@@ -863,7 +1113,20 @@ useEffect(() => {
     const seconds = Math.max(0, Number(value) || 0);
     diagnosticsRef.current?.record('playback', 'seek-intent', { videoId: current?.id || null, position: Math.round(seconds), mode: playbackMode });
     setCurrentTime(seconds);
-    youtubePlayerRef.current?.seekTo?.(seconds, true);
+    const player = youtubePlayerRef.current;
+    if (!player || !current?.id || hasVideoStarted(player)) { player?.seekTo?.(seconds, true); return; }
+    // Like a remote seek: a seekTo before the video has started plays it from 0:00 (and starts a cued one),
+    // so load or cue the song again at the chosen position instead.
+    lastLoadedVideoRef.current = current.id;
+    lastLoadStartRef.current = { videoId: current.id, startSeconds: seconds };
+    if (playbackIntentRef.current) requestPlayerVideo(player, 'load', current.id, seconds);
+    else requestPlayerVideo(player, 'cue', current.id, seconds);
+  }
+  function finishSeekDrag(value) {
+    if (!seekDragRef.current) return;
+    seekDragRef.current = false;
+    seekToPosition(value);
+    publishSeekPosition(value);
   }
 
   async function publishSeekPosition(value) {
@@ -941,6 +1204,14 @@ useEffect(() => {
     setActiveView('Search');
     setError('');
     setHasSearched(true);
+    // Only YouTube can search today; JioSaavn and Gaana are not configured.
+    if (!youtubeAllowed) {
+      searchRequestRef.current += 1;
+      setSearching(false);
+      setResults([]);
+      setError(searchBlockedText);
+      return;
+    }
     const requestId = ++searchRequestRef.current;
     setSearching(true);
     const requestStartedAt = performance.now();
@@ -959,6 +1230,8 @@ useEffect(() => {
     }
   }
 
+  // Called as a plain function, not as <TrackRow/>: a component defined inside App is a new type on
+  // every render, so React rebuilt every row each clock tick and taps landing mid-rebuild were lost.
   const TrackRow = ({ track, index }) => (
     <div className={`track-row ${current?.id === track.id ? 'selected' : ''}`} key={track.id}>
       <div className="track-index" onClick={() => playTrack(track)}>{current?.id === track.id && playbackDisplay.showPause ? <span className="playing-bars">▮▮</span> : index + 1}</div>
@@ -1034,6 +1307,8 @@ if (!session) {
           <div className="pw-setting-row"><div><strong>Share listening activity</strong><span>{shareActivity ? 'Allow PurpleWave to show your current song when listening presence is added.' : 'Keep your current song hidden from shared listening presence.'}</span></div><button className={`pw-toggle ${shareActivity ? 'on' : ''}`} role="switch" aria-checked={shareActivity} onClick={() => changeActivityPrivacy(!shareActivity)}><span/></button></div>
           <p className="pw-settings-note">Your favourites and listening history are stored in your own account. This privacy choice will be respected when shared listening presence is enabled.</p>
           {previewDiagnosticsEnabled && <div className="pw-setting-row"><div><strong>Preview diagnostics</strong><span>Session-only report. Export it to share QA evidence; no telemetry is uploaded automatically.</span></div><button ref={diagnosticsDownloadRef} className="sign-out-button" type="button">Export QA report</button></div>}
+          {session && <AdminSettings key={session.user.id} client={supabase} youtubeConfigured={Boolean(apiKey)} onChange={refreshProviders}/>}
+          {demoSourcesEnabled && <DemoSources track={current} playing={playing} personal={playbackMode === 'personal'} pauseYouTube={pauseForDemo} playYouTube={playForDemo}/>}
         </section>}
 
         <div className="content-scroll">
@@ -1045,11 +1320,11 @@ if (!session) {
             <section className="section-block"><div className="section-heading"><div><span className="eyebrow">PICK UP WHERE YOU LEFT OFF</span><h2>Made for you</h2></div><button className="text-button" onClick={() => setActiveView('Your Library')}>See your library</button></div>
               <div className="album-grid">{tracks.slice(0, 4).map((t, i) => <button className="album-card" key={t.id} onClick={() => playTrack(t)}><div className="album-image"><img src={thumb(t.id)} alt=""/><span className="album-play"><Play size={20} fill="currentColor"/></span></div><strong>{t.title}</strong><span>{t.artist}</span></button>)}</div>
             </section>
-            <section className="section-block"><div className="section-heading"><div><span className="eyebrow">A LITTLE MORE YOU</span><h2>Popular right now</h2></div></div><div className="track-list">{tracks.slice(4).map((t, i) => <TrackRow track={t} index={i + 4} key={t.id}/>)}</div></section>
-          </> : activeView === 'Explore' ? <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">DISCOVER SOMETHING NEW</span><h2>Explore music</h2></div></div><p className="explore-intro">A handpicked mix to get you started. Search above to find more on YouTube.</p><div className="track-list">{tracks.map((t, i) => <TrackRow track={t} index={i} key={t.id}/>)}</div></section> : activeView === 'Search' ? <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">FIND YOUR NEXT FAVORITE</span><h2>Search results</h2></div></div>{error && <div className="notice" role="status"><Youtube size={17}/>{error}</div>}{searching ? <div className="empty-state" role="status">Searching YouTube...</div> : results.length ? <div className="track-list">{results.map((t, i) => <TrackRow track={t} index={i} key={t.id}/>)}</div> : <div className="empty-state"><Search size={32}/><strong>{hasSearched && !error ? 'No results found' : hasSearched ? 'Search unavailable' : 'What do you want to hear?'}</strong><span>{hasSearched && !error ? 'Try another song, artist, or album.' : hasSearched ? 'Search could not be completed. Try again later.' : 'Search for a song, artist, or album above.'}</span></div>}</section> :
+            <section className="section-block"><div className="section-heading"><div><span className="eyebrow">A LITTLE MORE YOU</span><h2>Popular right now</h2></div></div><div className="track-list">{tracks.slice(4).map((t, i) => TrackRow({ track: t, index: i + 4 }))}</div></section>
+          </> : activeView === 'Explore' ? <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">DISCOVER SOMETHING NEW</span><h2>Explore music</h2></div></div><p className="explore-intro">A handpicked mix to get you started. Search above to find more on YouTube.</p><div className="track-list">{tracks.map((t, i) => TrackRow({ track: t, index: i }))}</div></section> : activeView === 'Search' ? <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">FIND YOUR NEXT FAVORITE</span><h2>Search results</h2></div></div>{error && <div className="notice" role="status"><Youtube size={17}/>{error}</div>}{searching ? <div className="empty-state" role="status">Searching YouTube...</div> : results.length ? <div className="track-list">{results.map((t, i) => TrackRow({ track: t, index: i }))}</div> : <div className="empty-state"><Search size={32}/><strong>{hasSearched && !error ? 'No results found' : hasSearched ? 'Search unavailable' : 'What do you want to hear?'}</strong><span>{hasSearched && !error ? 'Try another song, artist, or album.' : hasSearched ? 'Search could not be completed. Try again later.' : 'Search for a song, artist, or album above.'}</span></div>}</section> :
             <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">YOUR MUSIC, YOUR WAY</span><h2>{activeView.startsWith('playlist:') ? playlists.find(p => `playlist:${p.id}` === activeView)?.name : activeView}</h2></div></div>
-              {activeView.startsWith('playlist:') ? (() => { const p = playlists.find(x => `playlist:${x.id}` === activeView); const items = p?.ids.map(id => [...(p.tracks || []), ...tracks, ...liked, ...recent].find(t => t.id === id)).filter(Boolean) || []; return items.length ? <div className="track-list">{items.map((t,i)=><TrackRow track={t} index={i} key={t.id}/>)}</div> : <div className="empty-state"><ListMusic size={32}/><strong>This playlist is ready for a soundtrack.</strong><span>Use the add-to-playlist button on any song.</span></div>; })() :
-              visibleTracks.length ? <div className="track-list">{visibleTracks.map((t,i)=><TrackRow track={t} index={i} key={t.id}/>)}</div> : <div className="empty-state"><Music2 size={32}/><strong>Nothing here just yet.</strong><span>Play a song or save one to build your collection.</span></div>}
+              {activeView.startsWith('playlist:') ? (() => { const p = playlists.find(x => `playlist:${x.id}` === activeView); const items = p?.ids.map(id => [...(p.tracks || []), ...tracks, ...liked, ...recent].find(t => t.id === id)).filter(Boolean) || []; return items.length ? <div className="track-list">{items.map((t,i)=>TrackRow({ track: t, index: i }))}</div> : <div className="empty-state"><ListMusic size={32}/><strong>This playlist is ready for a soundtrack.</strong><span>Use the add-to-playlist button on any song.</span></div>; })() :
+              visibleTracks.length ? <div className="track-list">{visibleTracks.map((t,i)=>TrackRow({ track: t, index: i }))}</div> : <div className="empty-state"><Music2 size={32}/><strong>Nothing here just yet.</strong><span>Play a song or save one to build your collection.</span></div>}
             </section>}
           <footer>Made for listening <span>✦</span> PurpleWave</footer>
         </div>
@@ -1061,7 +1336,7 @@ if (!session) {
 
       <div className={`player-bar ${playerExpanded ? 'expanded' : ''}`}>
         <div className="player-track" onClick={() => setPlayerExpanded(v => !v)}><img src={current ? thumb(current.id) : ''} alt=""/><div><strong>{current?.title || 'Choose a track'}</strong><span>{current?.artist || 'Your music is waiting'}</span></div><button className={`icon-button like-button ${liked.some(t => t.id === current?.id) ? 'liked' : ''}`} aria-label="Like current song" onClick={e => { e.stopPropagation(); current && toggleLike(current); }}><Heart size={18} fill={liked.some(t => t.id === current?.id) ? 'currentColor' : 'none'}/></button></div>
-        <div className="player-controls"><div className="control-buttons"><button className={`icon-button ${shuffle ? 'control-active' : ''}`} aria-label="Shuffle" aria-pressed={shuffle} onClick={() => setShuffle(v => !v)}><Shuffle size={16}/></button><button className="icon-button" aria-label="Previous" onClick={previousTrack}><SkipBack size={19} fill="currentColor"/></button><button className="play-button" aria-label={playbackDisplay.showPause ? 'Pause' : 'Play'} onClick={togglePlay}>{playbackDisplay.showPause ? <Pause size={19} fill="currentColor"/> : <Play size={19} fill="currentColor"/>}</button><button className="icon-button" aria-label="Next" onClick={nextTrack}><SkipForward size={19} fill="currentColor"/></button><button className={`icon-button ${repeat ? 'control-active' : ''}`} aria-label="Repeat" aria-pressed={repeat} onClick={() => setRepeat(v => !v)}><Repeat size={16}/></button></div><div className="progress-line"><span>{formatTime(currentTime)}</span><input className="seek-slider" aria-label="Seek song" type="range" min="0" max={Math.max(1, trackDuration || parseDuration(current?.duration) || 1)} step="1" value={Math.min(currentTime, Math.max(1, trackDuration || parseDuration(current?.duration) || 1))} onChange={e => seekToPosition(e.target.value)} onPointerUp={e => publishSeekPosition(e.currentTarget.value)} /><span>{formatTime(trackDuration || parseDuration(current?.duration))}</span></div></div>
+        <div className="player-controls"><div className="control-buttons"><button className={`icon-button ${shuffle ? 'control-active' : ''}`} aria-label="Shuffle" aria-pressed={shuffle} onClick={() => setShuffle(v => !v)}><Shuffle size={16}/></button><button className="icon-button" aria-label="Previous" onClick={previousTrack}><SkipBack size={19} fill="currentColor"/></button><button className="play-button" aria-label={playbackDisplay.showPause ? 'Pause' : 'Play'} onClick={togglePlay}>{playbackDisplay.showPause ? <Pause size={19} fill="currentColor"/> : <Play size={19} fill="currentColor"/>}</button><button className="icon-button" aria-label="Next" onClick={nextTrack}><SkipForward size={19} fill="currentColor"/></button><button className={`icon-button ${repeat ? 'control-active' : ''}`} aria-label="Repeat" aria-pressed={repeat} onClick={() => setRepeat(v => !v)}><Repeat size={16}/></button></div><div className="progress-line"><span>{formatTime(currentTime)}</span><input className="seek-slider" aria-label="Seek song" type="range" min="0" max={Math.max(1, trackDuration || parseDuration(current?.duration) || 1)} step="1" value={Math.min(currentTime, Math.max(1, trackDuration || parseDuration(current?.duration) || 1))} onPointerDown={() => { seekDragRef.current = true; }} onChange={e => seekDragRef.current ? setCurrentTime(Number(e.target.value) || 0) : seekToPosition(e.target.value)} onPointerUp={e => finishSeekDrag(e.currentTarget.value)} onPointerCancel={e => finishSeekDrag(e.currentTarget.value)} /><span>{formatTime(trackDuration || parseDuration(current?.duration))}</span></div></div>
         <div className="player-extras"><button className={`icon-button ${queueOpen ? 'control-active' : ''}`} aria-label="Queue" onClick={() => setQueueOpen(v => !v)}><ListMusic size={19}/></button><button className="icon-button" aria-label={muted ? 'Unmute' : 'Mute'} onClick={() => setMuted(v => !v)}>{muted ? <VolumeX size={18}/> : <Volume2 size={18}/>}</button><input aria-label="Volume" type="range" min="0" max="100" value={muted ? 0 : volume} onChange={e => { setVolume(Number(e.target.value)); setMuted(false); }}/><span className="youtube-mark"><Youtube size={18}/></span></div>
       </div>
 
@@ -1074,12 +1349,23 @@ if (!session) {
         <span className="eyebrow">NOW PLAYING</span>
         <img className="expanded-art" src={current ? thumb(current.id) : ''} alt=""/>
         <h2>{current?.title}</h2><p>{current?.artist}</p>
-        <div className="expanded-progress"><span>{formatTime(currentTime)}</span><input className="seek-slider" aria-label="Seek song" type="range" min="0" max={Math.max(1, trackDuration || parseDuration(current?.duration) || 1)} step="1" value={Math.min(currentTime, Math.max(1, trackDuration || parseDuration(current?.duration) || 1))} onChange={e => seekToPosition(e.target.value)} onPointerUp={e => publishSeekPosition(e.currentTarget.value)}/><span>{formatTime(trackDuration || parseDuration(current?.duration))}</span></div>
+        <div className="expanded-progress"><span>{formatTime(currentTime)}</span><input className="seek-slider" aria-label="Seek song" type="range" min="0" max={Math.max(1, trackDuration || parseDuration(current?.duration) || 1)} step="1" value={Math.min(currentTime, Math.max(1, trackDuration || parseDuration(current?.duration) || 1))} onPointerDown={() => { seekDragRef.current = true; }} onChange={e => seekDragRef.current ? setCurrentTime(Number(e.target.value) || 0) : seekToPosition(e.target.value)} onPointerUp={e => finishSeekDrag(e.currentTarget.value)} onPointerCancel={e => finishSeekDrag(e.currentTarget.value)}/><span>{formatTime(trackDuration || parseDuration(current?.duration))}</span></div>
         <div className="expanded-controls"><button className={`icon-button ${shuffle ? 'control-active' : ''}`} aria-label="Shuffle" aria-pressed={shuffle} onClick={() => setShuffle(v => !v)}><Shuffle/></button><button className="icon-button" aria-label="Previous" onClick={previousTrack}><SkipBack/></button><button className="play-button" aria-label={playbackDisplay.showPause ? 'Pause' : 'Play'} onClick={togglePlay}>{playbackDisplay.showPause ? <Pause fill="currentColor"/> : <Play fill="currentColor"/>}</button><button className="icon-button" aria-label="Next" onClick={nextTrack}><SkipForward/></button><button className={`icon-button ${repeat ? 'control-active' : ''}`} aria-label="Repeat" aria-pressed={repeat} onClick={() => setRepeat(v => !v)}><Repeat/></button></div>
         <div className="expanded-volume"><button className="icon-button" aria-label={muted ? 'Unmute' : 'Mute'} onClick={() => setMuted(v => !v)}>{muted ? <VolumeX size={18}/> : <Volume2 size={18}/>}</button><input aria-label="Volume" type="range" min="0" max="100" value={muted ? 0 : volume} onChange={e => { setVolume(Number(e.target.value)); setMuted(false); }}/></div>
         <p className="embed-note">Use the visible YouTube player panel to watch the video or keep it compact.</p>
       </div>}
       {playlistTrack && <div className="playlist-picker" role="dialog" aria-label="Add to playlist"><div className="queue-header"><strong>Add to playlist</strong><button className="icon-button" aria-label="Close playlist picker" onClick={() => setPlaylistTrack(null)}><X/></button></div>{playlists.map(p => <button className="nav-link" key={p.id} onClick={() => addToPlaylist(p.id, playlistTrack)}><ListMusic size={18}/>{p.name}</button>)}</div>}
+      {iframeCandidate && <section ref={iframePromptRef} className="iframe-candidate" data-placement={iframePromptPlace?.place || 'usual'}
+        style={iframePromptPlace ? { left: `${iframePromptPlace.left}px`, width: `${iframePromptPlace.width}px`, top: iframePromptPlace.top === null ? 'auto' : `${iframePromptPlace.top}px`, bottom: iframePromptPlace.bottom === null ? 'auto' : `${iframePromptPlace.bottom}px`, maxHeight: `${iframePromptPlace.maxHeight}px` } : undefined}
+        role="region" aria-labelledby="iframe-candidate-heading" aria-live="polite">
+        <strong id="iframe-candidate-heading">YouTube is playing a different video</strong>
+        <span className="iframe-candidate-track">{iframeCandidate.track.title}{iframeCandidate.track.artist ? ` · ${iframeCandidate.track.artist}` : ''}</span>
+        <span className="iframe-candidate-note">PurpleWave still shows {current?.title || 'the previous song'}. Nothing changes unless you choose it.</span>
+        <div className="iframe-candidate-actions">
+          <button type="button" className="primary-button" onClick={() => confirmIframeCandidate(iframeCandidate.token)}>Play this in PurpleWave</button>
+          <button type="button" className="text-button" onClick={() => dismissIframeCandidate(iframeCandidate.token)}>Dismiss</button>
+        </div>
+      </section>}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );
