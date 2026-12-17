@@ -1,5 +1,6 @@
--- Applied to Test_purplewave (txoezowtmrhrltnkzpsw) only. Not applied to
--- production (lilwdyxusazhmdijhxzc); production needs the owner's separate approval.
+-- Applied to Test_purplewave (txoezowtmrhrltnkzpsw), and to production
+-- (lilwdyxusazhmdijhxzc) on 2026-12-17 with the owner's approval, as migration
+-- `admin_provider_switches`. pw_admins is empty on production until the owner adds one.
 -- This file is intentionally not in Supabase's active migrations directory.
 --
 -- Admin allowlist plus provider switches (JioSaavn, Gaana, YouTube) that an

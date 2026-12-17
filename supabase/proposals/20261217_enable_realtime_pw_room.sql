@@ -1,8 +1,8 @@
 -- Applied to Test_purplewave (txoezowtmrhrltnkzpsw) only, on 2026-12-17, as migration
 -- `enable_realtime_pw_room` (there as a plain `alter publication supabase_realtime
--- add table public.pw_room;`; its publication had no tables before). Not applied to
--- production (lilwdyxusazhmdijhxzc), whose publication has not been checked;
--- production needs the owner's separate approval.
+-- add table public.pw_room;`; its publication had no tables before). Not needed on
+-- production (lilwdyxusazhmdijhxzc): checked on 2026-12-17, pw_room was already in
+-- supabase_realtime. Never run the rollback there; it would stop live room updates.
 -- This file is intentionally not in Supabase's active migrations directory.
 --
 -- Together Mode receives room commands as Realtime changes to public.pw_room, which

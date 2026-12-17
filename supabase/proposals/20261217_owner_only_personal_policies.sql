@@ -1,6 +1,6 @@
--- Applied to Test_purplewave (txoezowtmrhrltnkzpsw) only, on 2026-12-17, as migration
--- `owner_only_personal_policies`. Not applied to production (lilwdyxusazhmdijhxzc);
--- production needs the owner's separate approval.
+-- Applied to Test_purplewave (txoezowtmrhrltnkzpsw) on 2026-12-17, as migration
+-- `owner_only_personal_policies`. Applied to production (lilwdyxusazhmdijhxzc) on
+-- 2026-12-17 with the owner's approval, as migration of the same name.
 -- This file is intentionally not in Supabase's active migrations directory.
 --
 -- Personal Mode data becomes owner-only for every signed-in user. Before this,
@@ -16,9 +16,9 @@
 -- the expressions change. It fails (and the transaction rolls back) if a policy
 -- name does not exist.
 --
--- Before applying to production: record the current definitions with the query
--- at the end of this file and write a production rollback from them. The
--- rollback file next to this one holds the Test_purplewave definitions.
+-- Rollbacks: 20261217_owner_only_personal_policies.rollback.sql holds the
+-- Test_purplewave definitions; ...production.rollback.sql holds production's,
+-- recorded with the query at the end of this file before applying.
 
 begin;
 
