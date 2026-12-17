@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
-import { isAllowedRoomUser } from './roomAuthorization.js';
+import { isAllowedRoomUser, getRoomIdForUser } from './roomAuthorization.js';
 import { resolveYoutubePlaybackEvent, getPlaybackDisplayState, AUTOPLAY_CONFIRM_MS } from './youtubePlaybackEvents.js';
 import { recordPendingLoad, requestTrackedPlayerVideo, settlePendingLoad, classifyPlayerSample, readSampleVideoId } from './youtubeIframeSelection.js';
 import { choosePromptPlacement } from './iframePromptPlacement.js';
@@ -36,7 +36,6 @@ const demoTracks = [
   { id: 'OPf0YbXqDm0', title: 'Uptown Funk', artist: 'Mark Ronson ft. Bruno Mars', duration: '4:30' },
 ];
 
-const ROOM_ID = 'purplewave-private';
 const thumb = id => `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
 const readStore = (key, fallback) => {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
@@ -67,6 +66,7 @@ const restoreQueue = saved => {
 
 function App() {
   const [session, setSession] = useState(null);
+  const ROOM_ID = getRoomIdForUser(session?.user?.id);
 const [loginEmail, setLoginEmail] = useState('');
 const [loginPassword, setLoginPassword] = useState('');
 const [loginError, setLoginError] = useState('');
@@ -452,7 +452,7 @@ async function publishRoomCommand(track, position, shouldPlay, commandType) {
   if (error) {
     diagnosticsRef.current?.record('together', 'command-failed', { commandId, commandType, message: error.message });
     console.error(`Could not sync PurpleWave ${commandType}:`, error.message);
-    setToast('Could not sync with Cuttu');
+    setToast('Could not sync with your room partner');
     return;
   }
   const row = Array.isArray(data) ? data[0] : data;
@@ -1312,7 +1312,7 @@ if (!session) {
 
         {settingsOpen && <section className="pw-settings-panel">
           <div className="pw-settings-heading"><div><span className="eyebrow">YOUR LISTENING SPACE</span><h2>Playback & privacy</h2></div><button className="icon-button" onClick={() => setSettingsOpen(false)} aria-label="Close settings"><X size={18}/></button></div>
-          <div className="pw-setting-row"><div><strong>Listening mode</strong><span>Together shares playback with Cuttu. Personal keeps your playback separate.</span></div><div className="pw-mode-buttons"><button className={playbackMode === 'together' ? 'active' : ''} onClick={() => changePlaybackMode('together')}>Together</button><button className={playbackMode === 'personal' ? 'active' : ''} onClick={() => changePlaybackMode('personal')}>Personal</button></div></div>
+          <div className="pw-setting-row"><div><strong>Listening mode</strong><span>Together shares playback with your room partner. Personal keeps your playback separate.</span></div><div className="pw-mode-buttons"><button className={playbackMode === 'together' ? 'active' : ''} onClick={() => changePlaybackMode('together')}>Together</button><button className={playbackMode === 'personal' ? 'active' : ''} onClick={() => changePlaybackMode('personal')}>Personal</button></div></div>
           <div className="pw-setting-row"><div><strong>Share listening activity</strong><span>{shareActivity ? 'Allow PurpleWave to show your current song when listening presence is added.' : 'Keep your current song hidden from shared listening presence.'}</span></div><button className={`pw-toggle ${shareActivity ? 'on' : ''}`} role="switch" aria-checked={shareActivity} onClick={() => changeActivityPrivacy(!shareActivity)}><span/></button></div>
           <p className="pw-settings-note">Your favourites and listening history are stored in your own account. This privacy choice will be respected when shared listening presence is enabled.</p>
           {previewDiagnosticsEnabled && <div className="pw-setting-row"><div><strong>Preview diagnostics</strong><span>Session-only report. Export it to share QA evidence; no telemetry is uploaded automatically.</span></div><button ref={diagnosticsDownloadRef} className="sign-out-button" type="button">Export QA report</button></div>}
