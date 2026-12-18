@@ -67,9 +67,22 @@ describe('Admin Settings', () => {
     expect(switches.map(s => s.getAttribute('aria-label'))).toEqual(['JioSaavn for everyone', 'Gaana for everyone', 'YouTube for everyone']);
     expect(switches.map(s => s.getAttribute('aria-checked'))).toEqual(['true', 'false', 'true']);
     const text = view.getByRole('region', { name: 'Admin Settings' }).textContent;
-    expect(text).toContain('1. JioSaavn · PrimaryOn for everyone · Not configured');
-    expect(text).toContain('2. Gaana · First fallbackOff for everyone · Not configured');
-    expect(text).toContain('3. YouTube · Final fallbackOn for everyone · Configured');
+    expect(text).toContain('1. JioSaavn · PrimaryUnavailable; authorised integration required · Switch is on but has no effect');
+    expect(text).toContain('2. Gaana · First fallbackUnavailable; authorised integration required');
+    expect(text).not.toContain('2. Gaana · First fallbackUnavailable; authorised integration required ·');
+    expect(text).toContain('3. YouTube · Final fallbackActive and configured');
+  });
+
+  it('cannot switch on a provider that has no authorised integration, and shows YouTube as off when it is', async () => {
+    const { client, view, toggle } = await open({ enabled: { jiosaavn: false, gaana: false, youtube: false } });
+    await shown(view);
+    for (const name of ['JioSaavn', 'Gaana']) {
+      expect(toggle(name).disabled).toBe(true);
+      fireEvent.click(toggle(name));
+    }
+    expect(toggle('YouTube').disabled).toBe(false);
+    expect(view.getByRole('region', { name: 'Admin Settings' }).textContent).toContain('3. YouTube · Final fallbackOff for everyone · Configured');
+    expect(setCalls(client)).toHaveLength(0);
   });
 
   it('changes a switch only through pw_set_provider_enabled and confirms it', async () => {
