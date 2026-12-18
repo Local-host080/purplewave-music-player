@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
-import { isAllowedRoomUser } from './roomAuthorization.js';
+import { isAllowedRoomUser, getRoomIdForUser } from './roomAuthorization.js';
 import { resolveYoutubePlaybackEvent, getPlaybackDisplayState, AUTOPLAY_CONFIRM_MS } from './youtubePlaybackEvents.js';
 import { recordPendingLoad, requestTrackedPlayerVideo, settlePendingLoad, classifyPlayerSample, readSampleVideoId } from './youtubeIframeSelection.js';
 import { choosePromptPlacement } from './iframePromptPlacement.js';
@@ -16,6 +16,7 @@ import YoutubeDock from './YoutubeDock.jsx';
 import DemoSources from './DemoSources.jsx';
 import AdminSettings from './AdminSettings.jsx';
 import { useBackToClose } from './useBackToClose.js';
+import { buildTasteProfile, isPlaceholder, buildHomeSections, planHomeQueries, pickNext, hasRelatedCandidates, uniqueTracks, artistKey, artistQuery, createSearchCache } from './recommendations.js';
 
 import { createDiagnostics, createPointerDiagnostics, detectBrowser, installBrowserDiagnostics, attachDiagnosticsDownload, shouldEnableDiagnostics } from './diagnostics.js';
 
@@ -25,6 +26,8 @@ import {
   MoreHorizontal, Music2, Headphones, X, Youtube, Disc3, Menu
 } from 'lucide-react';
 
+// Starter picks: shown only as clearly labelled starter content (never as personalised recommendations)
+// and never added to a queue unless the user starts playing from them.
 const demoTracks = [
   { id: 'JGwWNGJdvx8', title: 'Shape of You', artist: 'Ed Sheeran', duration: '4:23' },
   { id: 'fHI8X4OXluQ', title: 'Blinding Lights', artist: 'The Weeknd', duration: '3:20' },
@@ -36,7 +39,6 @@ const demoTracks = [
   { id: 'OPf0YbXqDm0', title: 'Uptown Funk', artist: 'Mark Ronson ft. Bruno Mars', duration: '4:30' },
 ];
 
-const ROOM_ID = 'purplewave-private';
 const thumb = id => `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
 const readStore = (key, fallback) => {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
@@ -58,19 +60,21 @@ const hasVideoStarted = player => {
   const states = window.YT?.PlayerState || {};
   return [states.PLAYING ?? 1, states.PAUSED ?? 2, states.ENDED ?? 0].includes(player?.getPlayerState?.());
 };
-// Older saves left the first song played out of the queue, which sent Previous to the wrong song.
-const restoreQueue = saved => {
-  if (!Array.isArray(saved)) return [];
-  const missing = demoTracks.filter(t => !saved.some(s => s.id === t.id));
-  return saved.length && missing.length === 1 ? [...saved.slice(0, demoTracks.indexOf(missing[0])), missing[0], ...saved.slice(demoTracks.indexOf(missing[0]))] : saved;
+// Saves before queue version 2 kept the whole demo library as the "queue"; only manual entries count now.
+const QUEUE_VERSION = 2;
+const readSaved = (field, fallback) => {
+  const snapshot = readAppSnapshot();
+  return snapshot.queueVersion === QUEUE_VERSION && snapshot[field] ? snapshot[field] : fallback;
 };
+const AUTO_SKIP_ERRORS = new Set([5, 100, 101, 150]);
+const STARTER_IDS = demoTracks.map(t => t.id);
 
 function App() {
   const [session, setSession] = useState(null);
+  const ROOM_ID = getRoomIdForUser(session?.user?.id);
 const [loginEmail, setLoginEmail] = useState('');
 const [loginPassword, setLoginPassword] = useState('');
 const [loginError, setLoginError] = useState('');
-  const [tracks] = useState(demoTracks);
   const [current, setCurrent] = useState(() => readAppSnapshot().current || demoTracks[0]);
   const [playing, setPlaying] = useState(() => Boolean(readAppSnapshot().playing));
   const [query, setQuery] = useState('');
@@ -83,7 +87,21 @@ const [loginError, setLoginError] = useState('');
   const [playlists, setPlaylists] = useState(() => readStore('pw-playlists', [{ id: 'mix', name: 'My Playlist', ids: [] }]));
   const [activeView, setActiveView] = useState(() => readAppSnapshot().activeView || 'Home');
   const [queueOpen, setQueueOpen] = useState(false);
-  const [queue, setQueue] = useState(() => restoreQueue(readAppSnapshot().queue));
+  // queue: songs the user added (played first). played: this session's songs in order, for Previous.
+  // playContext: the list the current song was picked from, one source of recommendations.
+  const [queue, setQueue] = useState(() => readSaved('queue', []));
+  const [played, setPlayed] = useState(() => readSaved('played', { list: [], pos: -1 }));
+  const [playContext, setPlayContext] = useState(() => readSaved('playContext', []));
+  const [accountHistory, setAccountHistory] = useState([]); // this account's pw_listening_history, newest first
+  const [seedRecs, setSeedRecs] = useState({ forArtist: '', tracks: [] });
+  const [homeSearched, setHomeSearched] = useState({});
+  const [homeStatus, setHomeStatus] = useState('idle');
+  const unavailableIdsRef = useRef(new Set());
+  const autoPickedRef = useRef({ videoId: null, skips: 0 });
+  const playSerialRef = useRef(0);
+  const endedSerialRef = useRef(-1);
+  const knownTracksRef = useRef([]);
+  const searchCache = useMemo(() => createSearchCache(), []);
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -155,6 +173,7 @@ const [loginError, setLoginError] = useState('');
   const roomPlaybackCommandRef = useRef(null);
   const endedTransitionRef = useRef(new Set());
   const handleTrackEndedRef = useRef(null);
+  const handlePlayerErrorRef = useRef(null);
   const apiKey = import.meta.env.VITE_YOUTUBE_API_KEY;
   const searchRequestRef = useRef(0);
   const youtubeProvider = useMemo(() => createYouTubeProvider({ apiKey }), [apiKey]);
@@ -180,6 +199,7 @@ const [loginError, setLoginError] = useState('');
   const diagnosticsRef = useRef(null);
   const pointerDiagnosticsRef = useRef(null);
   const diagnosticsDownloadRef = useRef(null);
+  const reportProblemRef = useRef(null);
   const localDiagnosticsOptIn = import.meta.env.DEV && import.meta.env.VITE_PW_DIAGNOSTICS === '1';
   const isVercelPreview = import.meta.env.PROD && /\.vercel\.app$/i.test(window.location.hostname) && window.location.hostname !== 'purplewave-music-player.vercel.app';
   const previewDiagnosticsEnabled = shouldEnableDiagnostics({ isProduction: import.meta.env.PROD, hostname: window.location.hostname, search: window.location.search, localOptIn: localDiagnosticsOptIn });
@@ -219,9 +239,12 @@ const [loginError, setLoginError] = useState('');
     return () => { removeRuntimeListeners(); document.removeEventListener('visibilitychange', visibility); window.removeEventListener('online', network); window.removeEventListener('offline', network); window.removeEventListener('resize', resize); window.visualViewport?.removeEventListener('resize', resize); window.removeEventListener('orientationchange', resize); window.removeEventListener('focus', focus); window.removeEventListener('blur', blur); };
   }, []);
   useEffect(() => {
-    if (!diagnosticsRef.current || !diagnosticsDownloadRef.current) return;
-    return attachDiagnosticsDownload(diagnosticsRef.current, diagnosticsDownloadRef.current, () => ({ playbackMode, roomReady, roomStatus, playerReady, currentVideoId: current?.id || null, playing, viewport: { width: window.innerWidth, height: window.innerHeight }, dock: { hidden: youtubeDock.hidden, side: youtubeDock.side, left: youtubeDock.left, top: youtubeDock.top } }));
-  }, [settingsOpen, playbackMode, roomReady, roomStatus, playerReady, current?.id, playing, youtubeDock]);
+    if (!diagnosticsRef.current) return;
+    const buttons = [diagnosticsDownloadRef.current, reportProblemRef.current].filter(Boolean);
+    const context = () => ({ playbackMode, roomReady, roomStatus, playerReady, currentVideoId: current?.id || null, playing, viewport: { width: window.innerWidth, height: window.innerHeight }, dock: { hidden: youtubeDock.hidden, side: youtubeDock.side, left: youtubeDock.left, top: youtubeDock.top } });
+    const detach = buttons.map(button => attachDiagnosticsDownload(diagnosticsRef.current, button, context));
+    return () => detach.forEach(remove => remove());
+  }, [session?.user?.id, settingsOpen, playbackMode, roomReady, roomStatus, playerReady, current?.id, playing, youtubeDock]);
 
 
 
@@ -317,15 +340,17 @@ useEffect(() => {
 
     if (row.current_video_id) {
       activeVideoIdRef.current = row.current_video_id;
-      const knownTrack = [...demoTracks, ...results].find(
+      const knownTrack = [...demoTracks, ...results, ...knownTracksRef.current].find(
         (track) => track.id === row.current_video_id
       );
-      setCurrent(knownTrack || {
+      // The room carries only the video ID, so keep the details already showing for that video.
+      // `results` here can be stale, and a room echo of our own search pick would lose its title.
+      setCurrent((shown) => knownTrack || (shown?.id === row.current_video_id ? shown : {
         id: row.current_video_id,
         title: 'Shared YouTube song',
         artist: 'PurpleWave Together',
         duration: 'YouTube',
-      });
+      }));
     }
 
     const savedPosition = Math.max(0, Number(row.playback_position) || 0);
@@ -446,7 +471,7 @@ async function publishRoomCommand(track, position, shouldPlay, commandType) {
   if (error) {
     diagnosticsRef.current?.record('together', 'command-failed', { commandId, commandType, message: error.message });
     console.error(`Could not sync PurpleWave ${commandType}:`, error.message);
-    setToast('Could not sync with Cuttu');
+    setToast('Could not sync with your room partner');
     return;
   }
   const row = Array.isArray(data) ? data[0] : data;
@@ -583,6 +608,7 @@ useEffect(() => {
           setPlayerError(message);
           setNeedsUserPlay(false);
           console.error('YouTube player error:', event.data, message);
+          handlePlayerErrorRef.current?.(event.data);
         },
       },
     });
@@ -718,7 +744,7 @@ iframeSelectionTickRef.current = () => {
   if (result !== 'confirm' || shown || candidate.videoId === dismissedIframeVideoRef.current) return;
   // Offer it only with a title to show: from PurpleWave's own lists, or from the player for this same video.
   const id = candidate.videoId;
-  const known = [...demoTracks, ...results, ...queue, ...liked, ...recent].find(t => t.id === id && t.title);
+  const known = [...demoTracks, ...results, ...queue, ...liked, ...recent, ...knownTracksRef.current].find(t => t.id === id && t.title);
   const playerTitle = data.video_id === id && typeof data.title === 'string' ? data.title.trim() : '';
   if (!known && !playerTitle) return;
   const track = known || { id, title: playerTitle, artist: typeof data.author === 'string' ? data.author.trim() : '', duration: 'YouTube', thumbnail: thumb(id) };
@@ -773,7 +799,10 @@ const handleLogin = async (e) => {
     password: loginPassword,
   });
 
-  if (error) setLoginError(error.message);
+  if (error) {
+    diagnosticsRef.current?.record('auth', 'sign-in-failed', { code: error.code || null, status: error.status || null });
+    setLoginError(error.message);
+  }
   else setLoginPassword('');
 };
 
@@ -789,9 +818,13 @@ useEffect(() => {
   let cancelled = false;
   const loadAccountData = async () => {
     setPreferencesReady(false);
-    const [prefsResult, favoritesResult] = await Promise.all([
+    setAccountHistory([]);
+    setHomeSearched({});
+    const [prefsResult, favoritesResult, historyResult] = await Promise.all([
       supabase.from('pw_user_preferences').select('playback_mode, share_activity').eq('user_id', session.user.id).maybeSingle(),
-      supabase.from('pw_favorites').select('video_id, title, artist, thumbnail').eq('user_id', session.user.id).order('created_at', { ascending: false })
+      supabase.from('pw_favorites').select('video_id, title, artist, thumbnail').eq('user_id', session.user.id).order('created_at', { ascending: false }),
+      // History only feeds recommendations: if it fails, preferences and favourites still load.
+      Promise.resolve().then(() => supabase.from('pw_listening_history').select('video_id, title, artist, thumbnail, played_at').eq('user_id', session.user.id).order('played_at', { ascending: false }).limit(300)).catch(error => ({ error }))
     ]);
     if (cancelled) return;
     if (prefsResult.error) console.error('Could not load PurpleWave preferences:', prefsResult.error.message);
@@ -801,6 +834,8 @@ useEffect(() => {
     } else setPlaybackMode(defaultMode);
     if (favoritesResult.error) console.error('Could not load favourites:', favoritesResult.error.message);
     else setLiked((favoritesResult.data || []).map(row => ({ id: row.video_id, title: row.title, artist: row.artist || '', duration: 'YouTube', thumbnail: row.thumbnail || thumb(row.video_id) })));
+    if (historyResult.error) console.error('Could not load listening history:', historyResult.error.message);
+    else setAccountHistory((historyResult.data || []).map(row => ({ id: row.video_id, title: row.title, artist: row.artist || '', duration: 'YouTube', thumbnail: row.thumbnail || thumb(row.video_id), playedAt: row.played_at })));
     setPreferencesReady(true);
   };
   loadAccountData();
@@ -845,7 +880,7 @@ async function changePlaybackMode(mode) {
     const { data, error } = await supabase.from('pw_room').select('*').eq('id', ROOM_ID).maybeSingle();
     if (error) console.error('Could not reload Together Room:', error.message);
     if (data?.current_video_id) {
-      const found = [...demoTracks, ...results].find(t => t.id === data.current_video_id);
+      const found = [...demoTracks, ...results, ...knownTracksRef.current].find(t => t.id === data.current_video_id);
 
       // The shared room is authoritative in Together Mode. If Cuttu is
       // currently playing, estimate the live position from the last room
@@ -912,7 +947,7 @@ useEffect(() => {
 
   // Keep the latest state in a ref so the recovery timer itself stays alive.
   useEffect(() => {
-    recoveryStateRef.current = { current, playing, activeView, queue, currentTime, playbackPosition };
+    recoveryStateRef.current = { current, playing, activeView, queue, played, playContext, currentTime, playbackPosition };
   });
 
   // Keep a small recovery snapshot so Android tab discard/reload does not
@@ -926,7 +961,7 @@ useEffect(() => {
       try {
         localStorage.setItem(APP_SNAPSHOT_KEY, JSON.stringify({
           current: state.current, playing: state.playing, activeView: state.activeView,
-          queue: state.queue, position, savedAt: Date.now()
+          queue: state.queue, played: state.played, playContext: state.playContext.slice(0, 30), queueVersion: QUEUE_VERSION, position, savedAt: Date.now()
         }));
       } catch (error) { console.warn('Could not save PurpleWave recovery state:', error); }
     };
@@ -966,11 +1001,19 @@ useEffect(() => {
     setRecent(prev => [current, ...prev.filter(t => t.id !== current.id)].slice(0, 20));
   }, [current?.id]);
 
+  // Record a song once it is actually playing, not the song merely showing when the app opens.
+  const lastRecordedRef = useRef(readAppSnapshot().current?.id || null);
   useEffect(() => {
-    if (!session?.user?.id || !current?.id || !preferencesReady) return;
-    supabase.from('pw_listening_history').insert({ user_id: session.user.id, video_id: current.id, title: current.title, artist: current.artist || '', thumbnail: current.thumbnail || thumb(current.id) })
-      .then(({ error }) => { if (error) console.error('Could not save listening history:', error.message); });
-  }, [current?.id, session?.user?.id, preferencesReady]);
+    if (!session?.user?.id || !current?.id || !preferencesReady || !playing || lastRecordedRef.current === current.id) return;
+    lastRecordedRef.current = current.id;
+    const track = current;
+    supabase.from('pw_listening_history').insert({ user_id: session.user.id, video_id: track.id, title: track.title, artist: track.artist || '', thumbnail: track.thumbnail || thumb(track.id) })
+      .then(({ error }) => {
+        if (error) { console.error('Could not save listening history:', error.message); return; }
+        // Recommendations follow new listening straight away, without reloading the history.
+        setAccountHistory(prev => [{ ...track, playedAt: new Date().toISOString() }, ...prev].slice(0, 300));
+      });
+  }, [current?.id, session?.user?.id, preferencesReady, playing]);
 
   useEffect(() => {
     if (!toast) return;
@@ -982,11 +1025,72 @@ useEffect(() => {
     if (activeView === 'Liked Songs') return liked;
     if (activeView === 'Recently Played') return recent;
     if (activeView === 'Your Library') return [...new Map([...liked, ...recent].map(t => [t.id, t])).values()];
+    return demoTracks;
+  }, [activeView, liked, recent]);
+
+  // Personalisation uses only this account's own rows (owner-only RLS); nothing until they have loaded.
+  const profile = useMemo(() => buildTasteProfile({ history: preferencesReady ? accountHistory : [], favorites: preferencesReady ? liked : [], ignoreHistoryIds: STARTER_IDS }), [accountHistory, liked, preferencesReady]);
+  const lastPlayed = accountHistory.find(row => !isPlaceholder(row) && !STARTER_IDS.includes(row.id)) || null;
+  const home = useMemo(() => buildHomeSections({ profile, history: accountHistory, favorites: liked, searched: homeSearched, lastPlayed }), [profile, accountHistory, liked, homeSearched, lastPlayed]);
+  // Songs Next may choose from: related searches, the list the song came from, home recommendations and
+  // this account's own favourites and history. Starter picks only enter through playContext.
+  const recommendationPool = useMemo(() => uniqueTracks([
+    ...(seedRecs.forArtist === artistKey(current) ? seedRecs.tracks : []), ...playContext,
+    ...(homeSearched.because || []), ...(homeSearched.made || []), ...(homeSearched.discover || []), ...liked,
+    ...accountHistory.filter(row => !isPlaceholder(row) && !STARTER_IDS.includes(row.id)),
+  ]), [seedRecs, current?.artist, playContext, homeSearched, liked, accountHistory]);
+  knownTracksRef.current = recommendationPool;
+  const recentIds = [...played.list.slice(-20).map(t => t.id), ...profile.recentIds];
+  const upNextPreview = useMemo(() => pickNext({ seed: current, pool: recommendationPool, profile, recentIds, unavailableIds: [...unavailableIdsRef.current] }),
+    [current?.id, recommendationPool, profile, played]);
+
+  // YouTube searches for recommendations go through a persistent cache: each search costs quota.
+  async function recommendationSearch(query) {
+    if (!query || !youtubeAllowed) return [];
+    const cached = searchCache.get(query);
+    if (cached) return cached;
+    const tracks = await youtubeProvider.searchTracks(query);
+    searchCache.set(query, tracks);
     return tracks;
-  }, [activeView, liked, recent, tracks]);
+  }
+
+  // Home recommendations: at most three cached searches, refreshed when the account's taste changes.
+  const homeQueryKey = preferencesReady && session?.user?.id ? `${session.user.id}|${planHomeQueries(profile, lastPlayed).map(q => q.query).join('|')}` : '';
+  useEffect(() => {
+    if (!homeQueryKey) return;
+    const queries = planHomeQueries(profile, lastPlayed);
+    if (!queries.length) { setHomeStatus('ready'); return; }
+    if (!youtubeAllowed) { setHomeStatus('unavailable'); return; }
+    let cancelled = false;
+    setHomeStatus('loading');
+    Promise.allSettled(queries.map(q => recommendationSearch(q.query))).then(settled => {
+      if (cancelled) return;
+      const next = {};
+      settled.forEach((r, i) => { if (r.status === 'fulfilled') next[queries[i].section] = r.value; });
+      setHomeSearched(next);
+      setHomeStatus(settled.every(r => r.status === 'rejected') ? 'error' : 'ready');
+    });
+    return () => { cancelled = true; };
+  }, [homeQueryKey, youtubeAllowed]);
+
+  // Fetch same-artist songs for what is playing, only when nothing related is already at hand, and only
+  // on the device that would choose the next song (Personal Mode, or the Together room's controller).
+  useEffect(() => {
+    const key = artistKey(current);
+    const choosesNext = playbackMode === 'personal' || roomControllerIdRef.current === session?.user?.id;
+    if (!key || !choosesNext || !played.list.some(t => t.id === current.id) || seedRecs.forArtist === key) return;
+    if (hasRelatedCandidates({ seed: current, pool: recommendationPool, profile, recentIds })) return;
+    let cancelled = false;
+    recommendationSearch(artistQuery(current))
+      .then(tracks => { if (!cancelled) setSeedRecs({ forArtist: key, tracks }); })
+      .catch(err => diagnosticsRef.current?.record('recommendations', 'seed-search-failed', { code: err?.code || 'unexpected' }));
+    return () => { cancelled = true; };
+  }, [current?.id, playbackMode, youtubeAllowed]);
 
   // startSeconds is 0 for every song tap; only a confirmed YouTube video passes where it is playing.
-  function playTrack(track, startSeconds = 0) {
+  // options: context (the list it was picked from), historyPos (Previous/Next through played songs),
+  // auto (chosen by the recommender, so an unavailable video is skipped).
+  function playTrack(track, startSeconds = 0, options = {}) {
     diagnosticsRef.current?.record('playback', 'track-request', { videoId: track?.id || null, source: 'local' });
     if (!youtubeAllowed) {
       diagnosticsRef.current?.record('playback', 'provider-blocked', { videoId: track?.id || null, providers: providerManager.activeProviderIds() });
@@ -1011,10 +1115,18 @@ useEffect(() => {
       setNeedsUserPlay(true);
     }
     publishRoomState(track, true, 'track', startSeconds);
-    // A queue holding only songs added before anything played would loop Next on them; play this song,
-    // then the queued ones, then the rest of the library.
-    setQueue(prev => !prev.length ? tracks : prev.some(t => t.id === track.id) ? prev
-      : [track, ...prev, ...tracks.filter(t => t.id !== track.id && !prev.some(q => q.id === t.id))]);
+    playSerialRef.current += 1;
+    autoPickedRef.current = options.auto ? { videoId: track.id, skips: autoPickedRef.current.skips } : { videoId: null, skips: 0 };
+    // A played song leaves the manual queue. Previous/Next through this session's songs move the
+    // position; any other song is added after it (dropping anything that was ahead).
+    setQueue(prev => prev.filter(t => t.id !== track.id));
+    setPlayed(prev => {
+      if (Number.isInteger(options.historyPos)) return { ...prev, pos: options.historyPos };
+      if (prev.list[prev.pos]?.id === track.id) return prev;
+      const list = [...prev.list.slice(0, prev.pos + 1), track].slice(-50);
+      return { list, pos: list.length - 1 };
+    });
+    if (options.context) setPlayContext(uniqueTracks(options.context).slice(0, 50));
   }
   // The user chose the offered video: play it through the same path as tapping a song (provider gate,
   // queue, Personal saving or room command). Refused if the offer is stale: replaced, for an older song,
@@ -1028,7 +1140,7 @@ useEffect(() => {
     clearIframeCandidate();
     // Carry on from where the video is now, read in this same tap.
     const time = Number(player?.getCurrentTime?.());
-    if (fresh) playTrack(offer.track, Number.isFinite(time) && time > 0 ? time : 0);
+    if (fresh) playTrack(offer.track, Number.isFinite(time) && time > 0 ? time : 0, { context: recommendationPool });
   }
   function dismissIframeCandidate(token) {
     const offer = iframeCandidateRef.current;
@@ -1142,18 +1254,53 @@ useEffect(() => {
     await publishRoomCommand(current, seconds, playing, 'seek');
   }
 
+  // Next: the manual queue first, then forward through songs already played this session (after
+  // Previous), then the best recommendation for the current song. With nothing at hand it searches for
+  // the current artist once; if that finds nothing it says so and leaves the player as it is.
   function nextTrack() {
     diagnosticsRef.current?.record('playback', 'next-request', { videoId: current?.id || null, mode: playbackMode, playing });
-    const source = queue.length ? queue : tracks;
-    const index = source.findIndex(t => t.id === current?.id);
-    const next = shuffle ? source[Math.floor(Math.random() * source.length)] : source[(index + 1 + source.length) % source.length];
-    if (next) playTrack(next);
+    if (!youtubeAllowed) { setToast(playbackBlockedText); return; }
+    if (queue.length) { playTrack(shuffle ? queue[Math.floor(Math.random() * queue.length)] : queue[0]); return; }
+    if (played.pos >= 0 && played.pos < played.list.length - 1 && played.list[played.pos]?.id === current?.id) {
+      playTrack(played.list[played.pos + 1], 0, { historyPos: played.pos + 1 });
+      return;
+    }
+    const choose = pool => pickNext({ seed: current, pool, profile, recentIds, unavailableIds: [...unavailableIdsRef.current], shuffle });
+    const pick = choose(recommendationPool);
+    if (pick) { playTrack(pick, 0, { auto: true }); return; }
+    const serial = playSerialRef.current;
+    const seedKey = artistKey(current);
+    recommendationSearch(artistQuery(current) || 'new music this week').then(tracks => {
+      if (serial !== playSerialRef.current) return; // the user has moved on meanwhile
+      setSeedRecs({ forArtist: seedKey, tracks });
+      const found = choose(tracks);
+      if (found) playTrack(found, 0, { auto: true });
+      else setToast('No more recommendations right now. Search for something new.');
+    }).catch(err => {
+      diagnosticsRef.current?.record('recommendations', 'next-search-failed', { code: err?.code || 'unexpected' });
+      if (serial === playSerialRef.current) setToast(err?.provider ? err.message : 'Could not find a next song. Search for something new.');
+    });
   }
+  const repeatCurrent = () => playTrack(current, 0, { historyPos: played.pos });
+
+  // A recommended song YouTube cannot play is skipped (up to three in a row); a song the user chose
+  // keeps showing the error so they know why.
+  handlePlayerErrorRef.current = (code) => {
+    const auto = autoPickedRef.current;
+    if (!AUTO_SKIP_ERRORS.has(code) || !auto.videoId || auto.videoId !== activeVideoIdRef.current || auto.skips >= 3) return;
+    if (playbackMode !== 'personal' && roomControllerIdRef.current !== session?.user?.id) return;
+    unavailableIdsRef.current.add(auto.videoId);
+    autoPickedRef.current = { ...auto, skips: auto.skips + 1 };
+    setToast('Skipped a song YouTube cannot play here');
+    nextTrack();
+  };
 
   // Only the member who issued the latest room command advances the shared
   // queue. Duplicate YouTube ENDED events for the same room command are ignored.
   handleTrackEndedRef.current = (player) => {
-    if (playbackMode === 'personal') { repeat ? playTrack(current) : nextTrack(); return; }
+    // One advance per song started, however many ENDED events YouTube sends for it.
+    if (endedSerialRef.current === playSerialRef.current) return;
+    if (playbackMode === 'personal') { endedSerialRef.current = playSerialRef.current; repeat ? repeatCurrent() : nextTrack(); return; }
     if (!session?.user?.id || !roomReady) return;
     if (roomControllerIdRef.current !== session.user.id) return;
     const command = roomPlaybackCommandRef.current;
@@ -1168,13 +1315,15 @@ useEffect(() => {
     if (endedTransitionRef.current.size > 100) {
       endedTransitionRef.current.delete(endedTransitionRef.current.values().next().value);
     }
-    repeat ? playTrack(current) : nextTrack();
+    endedSerialRef.current = playSerialRef.current;
+    repeat ? repeatCurrent() : nextTrack();
   };
   function previousTrack() {
     diagnosticsRef.current?.record('playback', 'previous-request', { videoId: current?.id || null, mode: playbackMode, playing });
-    const source = queue.length ? queue : tracks;
-    const index = source.findIndex(t => t.id === current?.id);
-    playTrack(source[index < 0 ? source.length - 1 : (index - 1 + source.length) % source.length]);
+    // Back through this session's songs; at the first song (or none yet) it restarts the current one.
+    const pos = played.list[played.pos]?.id === current?.id ? played.pos : played.list.length;
+    if (pos > 0) playTrack(played.list[pos - 1], 0, { historyPos: pos - 1 });
+    else if (current) playTrack(current, 0, { historyPos: played.pos });
   }
   async function toggleLike(track) {
     if (!session?.user?.id) return;
@@ -1197,9 +1346,10 @@ useEffect(() => {
     setPlaylistTrack(null);
     setToast('Added to playlist');
   }
-  async function searchYouTube(e) {
+  async function searchYouTube(e, termOverride) {
     e?.preventDefault();
-    const term = query.trim();
+    if (termOverride) setQuery(termOverride);
+    const term = (termOverride ?? query).trim();
     if (!term) return;
     setActiveView('Search');
     setError('');
@@ -1232,11 +1382,11 @@ useEffect(() => {
 
   // Called as a plain function, not as <TrackRow/>: a component defined inside App is a new type on
   // every render, so React rebuilt every row each clock tick and taps landing mid-rebuild were lost.
-  const TrackRow = ({ track, index }) => (
+  const TrackRow = ({ track, index, context }) => (
     <div className={`track-row ${current?.id === track.id ? 'selected' : ''}`} key={track.id}>
-      <div className="track-index" onClick={() => playTrack(track)}>{current?.id === track.id && playbackDisplay.showPause ? <span className="playing-bars">▮▮</span> : index + 1}</div>
-      <button className="track-art" aria-label={`Play ${track.title}`} onClick={() => playTrack(track)}><img src={track.thumbnail || thumb(track.id)} alt="" /></button>
-      <button className="track-name" onClick={() => playTrack(track)}>
+      <div className="track-index" onClick={() => playTrack(track, 0, { context })}>{current?.id === track.id && playbackDisplay.showPause ? <span className="playing-bars">▮▮</span> : index + 1}</div>
+      <button className="track-art" aria-label={`Play ${track.title}`} onClick={() => playTrack(track, 0, { context })}><img src={track.thumbnail || thumb(track.id)} alt="" /></button>
+      <button className="track-name" onClick={() => playTrack(track, 0, { context })}>
         <strong>{track.title}</strong><span>{track.artist}</span>
       </button>
       <span className="track-duration">{track.duration}</span>
@@ -1245,6 +1395,28 @@ useEffect(() => {
       <button className="icon-button" aria-label="Add to playlist" title="Add to playlist" onClick={() => setPlaylistTrack(track)}><Plus size={18} /></button>
     </div>
   );
+  const goToSearch = () => { setActiveView('Search'); setMobileNav(false); document.querySelector('.search-box input')?.focus(); };
+  const EmptyState = (Icon, title, text) => <div className="empty-state compact"><Icon size={26}/>{title && <strong>{title}</strong>}<span>{text}</span><button type="button" className="primary-button" onClick={goToSearch}><Search size={15}/> Search for music</button></div>;
+  const startList = home.madeForYou.length ? home.madeForYou : demoTracks;
+  const AlbumGrid = (items, context) => <div className="album-grid">{items.map(t => <button className="album-card" key={t.id} onClick={() => playTrack(t, 0, { context })}><div className="album-image"><img src={t.thumbnail || thumb(t.id)} alt=""/><span className="album-play"><Play size={20} fill="currentColor"/></span></div><strong>{t.title}</strong><span>{t.artist}</span></button>)}</div>;
+  const Heading = (eyebrow, title) => <div className="section-heading"><div><span className="eyebrow">{eyebrow}</span><h2>{title}</h2></div></div>;
+  const homeNotice = { loading: 'Finding songs for you...', error: 'Could not reach YouTube for new recommendations. Your own songs are shown below.', unavailable: 'New recommendations need YouTube, which is switched off right now.' }[homeStatus];
+  // Home: account-specific sections once favourites and history have loaded. With neither, a clearly
+  // labelled starter set, never presented as personalised.
+  const homeSectionsView = !preferencesReady ? <section className="section-block"><div className="empty-state" role="status">Loading your music...</div></section>
+    : home.empty ? <>
+      <section className="section-block">{Heading('NOT PERSONALISED YET', 'Starter picks')}<p className="explore-intro">Play or like a few songs and PurpleWave will build recommendations from your own listening.</p>{AlbumGrid(demoTracks.slice(0, 4), demoTracks)}</section>
+      <section className="section-block">{Heading('ALSO TO GET YOU STARTED', 'More starter picks')}<div className="track-list">{demoTracks.slice(4).map((t, i) => TrackRow({ track: t, index: i + 4, context: demoTracks }))}</div></section>
+    </> : <>
+      {homeNotice && <div className="notice" role="status"><Youtube size={17}/>{homeNotice}</div>}
+      <section className="section-block"><div className="section-heading"><div><span className="eyebrow">FROM YOUR LISTENING</span><h2>Made for you</h2></div><button className="text-button" onClick={() => setActiveView('Your Library')}>See your library</button></div>
+        {home.madeForYou.length ? AlbumGrid(home.madeForYou, home.madeForYou) : homeStatus === 'loading' ? <div className="empty-state compact" role="status"><Music2 size={26}/><span>Finding songs for you...</span></div> : EmptyState(Music2, null, 'Keep listening and your picks will appear here.')}</section>
+      {home.because && <section className="section-block">{Heading('BECAUSE YOU LISTENED TO', home.because.seed.title)}<div className="track-list">{home.because.tracks.slice(0, 5).map((t, i) => TrackRow({ track: t, index: i, context: home.because.tracks }))}</div></section>}
+      {home.artists.length > 0 && <section className="section-block">{Heading('FROM WHAT YOU PLAY AND LIKE', 'Your favourite artists')}<div className="pw-chip-row">{home.artists.map(a => <button className="pw-chip" key={a.key} onClick={() => searchYouTube(null, a.name)}>{a.name}</button>)}</div></section>}
+      {home.categories.length > 0 && <section className="section-block">{Heading('GUESSED FROM SONG TITLES', 'Your music categories')}<div className="pw-chip-row">{home.categories.map(c => <button className="pw-chip" key={c.name} onClick={() => searchYouTube(null, `${c.name} songs`)}>{c.name}</button>)}</div></section>}
+      {home.recentlyPlayed.length > 0 && <section className="section-block">{Heading('YOUR LISTENING HISTORY', 'Recently played')}<div className="track-list">{home.recentlyPlayed.slice(0, 5).map((t, i) => TrackRow({ track: t, index: i, context: home.recentlyPlayed }))}</div></section>}
+      {home.discover.length > 0 && <section className="section-block">{Heading('OUTSIDE YOUR USUAL ARTISTS', 'Discover something new')}{AlbumGrid(home.discover.slice(0, 4), home.discover)}</section>}
+    </>;
 if (!session) {
   return (
     <main className="login-screen">
@@ -1287,7 +1459,7 @@ if (!session) {
         <nav className="playlist-nav">
           {playlists.map(p => <button className="nav-link" key={p.id} onClick={() => { setActiveView(`playlist:${p.id}`); setMobileNav(false); }}><ListMusic size={18}/>{p.name}</button>)}
         </nav>
-        <div className="sidebar-bottom"><div className="sound-orb"><Headphones size={22}/></div><strong>Your sound, your space.</strong><span>Find your next favorite.</span></div>
+        <div className="sidebar-bottom"><div className="sound-orb"><Headphones size={22}/></div><strong>Your sound, your space.</strong><span>Find your next favorite.</span></div>{previewDiagnosticsEnabled && <button ref={reportProblemRef} type="button" className="nav-link" title="Saves a report file to send to whoever invited you">Report a problem (saves a file)</button>}
       </aside>
 
       <main className="main-area">
@@ -1303,7 +1475,7 @@ if (!session) {
 
         {settingsOpen && <section className="pw-settings-panel">
           <div className="pw-settings-heading"><div><span className="eyebrow">YOUR LISTENING SPACE</span><h2>Playback & privacy</h2></div><button className="icon-button" onClick={() => setSettingsOpen(false)} aria-label="Close settings"><X size={18}/></button></div>
-          <div className="pw-setting-row"><div><strong>Listening mode</strong><span>Together shares playback with Cuttu. Personal keeps your playback separate.</span></div><div className="pw-mode-buttons"><button className={playbackMode === 'together' ? 'active' : ''} onClick={() => changePlaybackMode('together')}>Together</button><button className={playbackMode === 'personal' ? 'active' : ''} onClick={() => changePlaybackMode('personal')}>Personal</button></div></div>
+          <div className="pw-setting-row"><div><strong>Listening mode</strong><span>Together shares playback with your room partner. Personal keeps your playback separate.</span></div><div className="pw-mode-buttons"><button className={playbackMode === 'together' ? 'active' : ''} onClick={() => changePlaybackMode('together')}>Together</button><button className={playbackMode === 'personal' ? 'active' : ''} onClick={() => changePlaybackMode('personal')}>Personal</button></div></div>
           <div className="pw-setting-row"><div><strong>Share listening activity</strong><span>{shareActivity ? 'Allow PurpleWave to show your current song when listening presence is added.' : 'Keep your current song hidden from shared listening presence.'}</span></div><button className={`pw-toggle ${shareActivity ? 'on' : ''}`} role="switch" aria-checked={shareActivity} onClick={() => changeActivityPrivacy(!shareActivity)}><span/></button></div>
           <p className="pw-settings-note">Your favourites and listening history are stored in your own account. This privacy choice will be respected when shared listening presence is enabled.</p>
           {previewDiagnosticsEnabled && <div className="pw-setting-row"><div><strong>Preview diagnostics</strong><span>Session-only report. Export it to share QA evidence; no telemetry is uploaded automatically.</span></div><button ref={diagnosticsDownloadRef} className="sign-out-button" type="button">Export QA report</button></div>}
@@ -1313,24 +1485,21 @@ if (!session) {
 
         <div className="content-scroll">
           {activeView === 'Home' ? <>
-            <section className="hero-card">
-              <div className="hero-copy"><span className="eyebrow"><span className="pulse-dot"/> MADE FOR YOUR MOMENT</span><h1>Find your<br/><em>frequency.</em></h1><p>All the sounds you love, in one place. Press play and let the day unfold.</p><button className="primary-button" onClick={() => playTrack(tracks[0])}><Play size={17} fill="currentColor"/> Start listening</button></div>
+            <section className={`hero-card ${preferencesReady && !home.empty ? 'compact' : ''}`}>
+              <div className="hero-copy"><span className="eyebrow"><span className="pulse-dot"/> MADE FOR YOUR MOMENT</span><h1>Find your<br/><em>frequency.</em></h1><p>All the sounds you love, in one place. Press play and let the day unfold.</p><button className="primary-button" onClick={() => playTrack(startList[0], 0, { context: startList })}><Play size={17} fill="currentColor"/> Start listening</button></div>
               <div className="hero-visual"><div className="visual-ring ring-one"/><div className="visual-ring ring-two"/><div className="visual-disc"><Disc3 size={112} strokeWidth={1.1}/><span/></div><div className="floating-note note-one">♫</div><div className="floating-note note-two">♪</div><div className="visual-caption">SOUND ON <span>●</span></div></div>
             </section>
-            <section className="section-block"><div className="section-heading"><div><span className="eyebrow">PICK UP WHERE YOU LEFT OFF</span><h2>Made for you</h2></div><button className="text-button" onClick={() => setActiveView('Your Library')}>See your library</button></div>
-              <div className="album-grid">{tracks.slice(0, 4).map((t, i) => <button className="album-card" key={t.id} onClick={() => playTrack(t)}><div className="album-image"><img src={thumb(t.id)} alt=""/><span className="album-play"><Play size={20} fill="currentColor"/></span></div><strong>{t.title}</strong><span>{t.artist}</span></button>)}</div>
-            </section>
-            <section className="section-block"><div className="section-heading"><div><span className="eyebrow">A LITTLE MORE YOU</span><h2>Popular right now</h2></div></div><div className="track-list">{tracks.slice(4).map((t, i) => TrackRow({ track: t, index: i + 4 }))}</div></section>
-          </> : activeView === 'Explore' ? <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">DISCOVER SOMETHING NEW</span><h2>Explore music</h2></div></div><p className="explore-intro">A handpicked mix to get you started. Search above to find more on YouTube.</p><div className="track-list">{tracks.map((t, i) => TrackRow({ track: t, index: i }))}</div></section> : activeView === 'Search' ? <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">FIND YOUR NEXT FAVORITE</span><h2>Search results</h2></div></div>{error && <div className="notice" role="status"><Youtube size={17}/>{error}</div>}{searching ? <div className="empty-state" role="status">Searching YouTube...</div> : results.length ? <div className="track-list">{results.map((t, i) => TrackRow({ track: t, index: i }))}</div> : <div className="empty-state"><Search size={32}/><strong>{hasSearched && !error ? 'No results found' : hasSearched ? 'Search unavailable' : 'What do you want to hear?'}</strong><span>{hasSearched && !error ? 'Try another song, artist, or album.' : hasSearched ? 'Search could not be completed. Try again later.' : 'Search for a song, artist, or album above.'}</span></div>}</section> :
+            {homeSectionsView}
+          </> : activeView === 'Explore' ? <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">DISCOVER SOMETHING NEW</span><h2>Explore music</h2></div></div><p className="explore-intro">A handpicked mix to get you started. Search above to find more on YouTube.</p><div className="track-list">{demoTracks.map((t, i) => TrackRow({ track: t, index: i, context: demoTracks }))}</div></section> : activeView === 'Search' ? <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">FIND YOUR NEXT FAVORITE</span><h2>Search results</h2></div></div>{error && <div className="notice" role="status"><Youtube size={17}/>{error}</div>}{searching ? <div className="empty-state" role="status">Searching YouTube...</div> : results.length ? <div className="track-list">{results.map((t, i) => TrackRow({ track: t, index: i, context: results }))}</div> : <div className="empty-state"><Search size={32}/><strong>{hasSearched && !error ? 'No results found' : hasSearched ? 'Search unavailable' : 'What do you want to hear?'}</strong><span>{hasSearched && !error ? 'Try another song, artist, or album.' : hasSearched ? 'Search could not be completed. Try again later.' : 'Search for a song, artist, or album above.'}</span></div>}</section> :
             <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">YOUR MUSIC, YOUR WAY</span><h2>{activeView.startsWith('playlist:') ? playlists.find(p => `playlist:${p.id}` === activeView)?.name : activeView}</h2></div></div>
-              {activeView.startsWith('playlist:') ? (() => { const p = playlists.find(x => `playlist:${x.id}` === activeView); const items = p?.ids.map(id => [...(p.tracks || []), ...tracks, ...liked, ...recent].find(t => t.id === id)).filter(Boolean) || []; return items.length ? <div className="track-list">{items.map((t,i)=>TrackRow({ track: t, index: i }))}</div> : <div className="empty-state"><ListMusic size={32}/><strong>This playlist is ready for a soundtrack.</strong><span>Use the add-to-playlist button on any song.</span></div>; })() :
-              visibleTracks.length ? <div className="track-list">{visibleTracks.map((t,i)=>TrackRow({ track: t, index: i }))}</div> : <div className="empty-state"><Music2 size={32}/><strong>Nothing here just yet.</strong><span>Play a song or save one to build your collection.</span></div>}
+              {activeView.startsWith('playlist:') ? (() => { const p = playlists.find(x => `playlist:${x.id}` === activeView); const items = p?.ids.map(id => [...(p.tracks || []), ...demoTracks, ...liked, ...recent].find(t => t.id === id)).filter(Boolean) || []; return items.length ? <div className="track-list">{items.map((t,i)=>TrackRow({ track: t, index: i, context: items }))}</div> : EmptyState(ListMusic, 'This playlist is ready for a soundtrack.', 'Use the add-to-playlist button on any song.'); })() :
+              visibleTracks.length ? <div className="track-list">{visibleTracks.map((t,i)=>TrackRow({ track: t, index: i, context: visibleTracks }))}</div> : EmptyState(Music2, 'Nothing here just yet.', 'Play a song or save one to build your collection.')}
             </section>}
           <footer>Made for listening <span>✦</span> PurpleWave</footer>
         </div>
       </main>
 
-      {queueOpen && <div className="queue-panel"><div className="queue-header"><strong>Up next</strong><button className="icon-button" aria-label="Close queue" onClick={() => setQueueOpen(false)}><X/></button></div><div className="now-playing-label">NOW PLAYING</div>{current && <div className="queue-current"><img src={thumb(current.id)} alt=""/><div><strong>{current.title}</strong><span>{current.artist}</span></div></div>}<div className="now-playing-label">NEXT IN QUEUE</div>{queue.filter(t => t.id !== current?.id).map(t=><button className="queue-item" key={t.id} onClick={() => playTrack(t)}><img src={thumb(t.id)} alt=""/><span>{t.title}<small>{t.artist}</small></span><Play size={15}/></button>)}</div>}
+      {queueOpen && <div className="queue-panel"><div className="queue-header"><strong>Up next</strong><button className="icon-button" aria-label="Close queue" onClick={() => setQueueOpen(false)}><X/></button></div><div className="now-playing-label">NOW PLAYING</div>{current && <div className="queue-current"><img src={thumb(current.id)} alt=""/><div><strong>{current.title}</strong><span>{current.artist}</span></div></div>}<div className="now-playing-label">NEXT IN QUEUE</div>{queue.filter(t => t.id !== current?.id).map(t=><div className="queue-entry" key={t.id}><button className="queue-item" onClick={() => playTrack(t)}><img src={thumb(t.id)} alt=""/><span>{t.title}<small>{t.artist}</small></span><Play size={15}/></button><button className="icon-button" aria-label={`Remove ${t.title} from queue`} onClick={() => setQueue(prev => prev.filter(q => q.id !== t.id))}><X size={15}/></button></div>)}{!queue.length && <p className="queue-note">Songs you add with the queue button play first.</p>}{upNextPreview && !queue.length && <><div className="now-playing-label">RECOMMENDED NEXT</div><button className="queue-item" onClick={() => playTrack(upNextPreview, 0, { auto: true })}><img src={upNextPreview.thumbnail || thumb(upNextPreview.id)} alt=""/><span>{upNextPreview.title}<small>{upNextPreview.artist}</small></span><Play size={15}/></button></>}</div>}
 
       <YoutubeDock dock={youtubeDock} setDock={setYoutubeDock} mode={videoDisplayMode} setMode={setVideoDisplayMode} activeView={activeView} playerExpanded={playerExpanded} playerRef={playerRef} playerError={playerError} current={current} needsUserPlay={needsUserPlay} playing={playing} startRemotePlayback={startRemotePlayback} pointerDiagnostics={pointerDiagnosticsRef.current} diagnostics={diagnosticsRef.current} />
 

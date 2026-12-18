@@ -147,6 +147,8 @@ describe('iframe video selection', () => {
 
   it('the offer is withdrawn when the app song changes', async () => {
     const app = await openWithOffer();
+    // Next needs somewhere to go without a search: a queued song.
+    fireEvent.click([...app.container.querySelectorAll('button')].find(b => b.textContent.trim() === 'Explore')); fireEvent.click(app.container.querySelectorAll('[aria-label="Add to queue"]')[2]);
     fireEvent.click(app.container.querySelector('.player-bar [aria-label="Next"]'));
     expect(app.prompt()).toBeNull();
   });
@@ -247,6 +249,7 @@ describe('iframe video selection', () => {
     app.yt.base = 30; // the current song is part-way through
     await wait(600);
     const loads = app.yt.loads.length;
+    fireEvent.click([...app.container.querySelectorAll('button')].find(b => b.textContent.trim() === 'Explore')); fireEvent.click(app.container.querySelectorAll('[aria-label="Add to queue"]')[2]); // Next plays it without a search
     fireEvent.click(app.container.querySelector('.player-bar [aria-label="Next"]'));
     fireEvent.click(app.container.querySelector('.player-bar [aria-label="Previous"]'));
     fireEvent.click(app.container.querySelector('.track-row .track-art'));
