@@ -1398,24 +1398,52 @@ useEffect(() => {
   const goToSearch = () => { setActiveView('Search'); setMobileNav(false); document.querySelector('.search-box input')?.focus(); };
   const EmptyState = (Icon, title, text) => <div className="empty-state compact"><Icon size={26}/>{title && <strong>{title}</strong>}<span>{text}</span><button type="button" className="primary-button" onClick={goToSearch}><Search size={15}/> Search for music</button></div>;
   const startList = home.madeForYou.length ? home.madeForYou : demoTracks;
-  const AlbumGrid = (items, context) => <div className="album-grid">{items.map(t => <button className="album-card" key={t.id} onClick={() => playTrack(t, 0, { context })}><div className="album-image"><img src={t.thumbnail || thumb(t.id)} alt=""/><span className="album-play"><Play size={20} fill="currentColor"/></span></div><strong>{t.title}</strong><span>{t.artist}</span></button>)}</div>;
-  const Heading = (eyebrow, title) => <div className="section-heading"><div><span className="eyebrow">{eyebrow}</span><h2>{title}</h2></div></div>;
+  // Home. Artwork-led rails of real recommendations; every play goes through playTrack with its list as context.
+  const art = t => t.thumbnail || thumb(t.id);
+  const Rail = (items, context, size = '') => <div className={`home-rail ${size}`}>{items.map(t => <button type="button" className="rail-card" key={t.id} onClick={() => playTrack(t, 0, { context })} aria-label={`Play ${t.title} by ${t.artist}`}><span className="rail-art cover"><img src={art(t)} alt="" loading="lazy"/><span className="rail-play" aria-hidden="true"><Play size={18} fill="currentColor"/></span></span><strong>{t.title}</strong><span>{t.artist}</span></button>)}</div>;
+  const Heading = (eyebrow, title, action = null) => <div className="section-heading"><div><span className="eyebrow">{eyebrow}</span><h2>{title}</h2></div>{action}</div>;
   const homeNotice = { loading: 'Finding songs for you...', error: 'Could not reach YouTube for new recommendations. Your own songs are shown below.', unavailable: 'New recommendations need YouTube, which is switched off right now.' }[homeStatus];
+  const greeting = (h => h < 5 ? 'Good evening' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening')(new Date().getHours());
+  const featured = home.because?.seed || home.recentlyPlayed[0] || home.madeForYou[0] || null;
+  const quickPicks = uniqueTracks([...home.recentlyPlayed, ...liked]).filter(t => t.id !== featured?.id).slice(0, 6);
+  const artistArt = key => [...liked, ...home.recentlyPlayed, ...home.madeForYou].find(t => artistKey(t) === key);
+  const RailSkeleton = <div className="home-rail" aria-hidden="true">{[0, 1, 2, 3, 4].map(i => <span className="rail-card skeleton" key={i}><span className="rail-art"/><strong/><span/></span>)}</div>;
+  const homeTop = !preferencesReady ? <div className="home-top"><div className="home-hero skeleton" role="status"><span className="sr-only">Loading your music...</span></div></div>
+    : home.empty || !featured ? <div className="home-top">
+      <section className="home-hero starter">
+        <div className="hero-copy"><span className="eyebrow">WELCOME TO PURPLEWAVE</span><h2>Find your <em>frequency.</em></h2><p>Play or like a few songs and Home fills with music picked from your own listening.</p><button className="primary-button" onClick={() => playTrack(startList[0], 0, { context: startList })}><Play size={17} fill="currentColor"/> Start listening</button></div>
+        <div className="starter-collage" aria-hidden="true">{demoTracks.slice(0, 4).map(t => <span className="cover" key={t.id}><img src={art(t)} alt=""/></span>)}</div>
+      </section>
+    </div>
+    : <div className="home-top">
+      <section className="home-hero" aria-label="Jump back in">
+        <img className="home-hero-backdrop" src={art(featured)} alt="" aria-hidden="true"/>
+        <div className="hero-copy">
+          <span className="home-hero-art cover"><img src={art(featured)} alt=""/></span>
+          <div className="home-hero-text"><span className="eyebrow">JUMP BACK IN</span><strong className="home-hero-title">{featured.title}</strong><span className="home-hero-artist">{featured.artist}</span>
+            <div className="home-hero-actions"><button className="primary-button" onClick={() => playTrack(featured, 0, { context: uniqueTracks([featured, ...home.madeForYou]) })}><Play size={17} fill="currentColor"/> Play</button><button type="button" className="ghost-button" onClick={() => setActiveView('Your Library')}><Library size={16}/> Your library</button></div>
+          </div>
+        </div>
+      </section>
+      {quickPicks.length > 0 && <div className="quick-picks" role="list" aria-label="Quick picks">{quickPicks.map(t => <button type="button" role="listitem" className="quick-pick" key={t.id} onClick={() => playTrack(t, 0, { context: quickPicks })}><span className="cover"><img src={art(t)} alt=""/></span><span><strong>{t.title}</strong><small>{t.artist}</small></span><span className="quick-play" aria-hidden="true"><Play size={14} fill="currentColor"/></span></button>)}</div>}
+    </div>;
   // Home: account-specific sections once favourites and history have loaded. With neither, a clearly
   // labelled starter set, never presented as personalised.
-  const homeSectionsView = !preferencesReady ? <section className="section-block"><div className="empty-state" role="status">Loading your music...</div></section>
+  const homeSectionsView = !preferencesReady ? <section className="section-block">{Heading('ONE MOMENT', 'Loading your music')}{RailSkeleton}</section>
     : home.empty ? <>
-      <section className="section-block">{Heading('NOT PERSONALISED YET', 'Starter picks')}<p className="explore-intro">Play or like a few songs and PurpleWave will build recommendations from your own listening.</p>{AlbumGrid(demoTracks.slice(0, 4), demoTracks)}</section>
+      <section className="section-block">{Heading('NOT PERSONALISED YET', 'Starter picks')}{Rail(demoTracks.slice(0, 4), demoTracks)}</section>
       <section className="section-block">{Heading('ALSO TO GET YOU STARTED', 'More starter picks')}<div className="track-list">{demoTracks.slice(4).map((t, i) => TrackRow({ track: t, index: i + 4, context: demoTracks }))}</div></section>
     </> : <>
       {homeNotice && <div className="notice" role="status"><Youtube size={17}/>{homeNotice}</div>}
-      <section className="section-block"><div className="section-heading"><div><span className="eyebrow">FROM YOUR LISTENING</span><h2>Made for you</h2></div><button className="text-button" onClick={() => setActiveView('Your Library')}>See your library</button></div>
-        {home.madeForYou.length ? AlbumGrid(home.madeForYou, home.madeForYou) : homeStatus === 'loading' ? <div className="empty-state compact" role="status"><Music2 size={26}/><span>Finding songs for you...</span></div> : EmptyState(Music2, null, 'Keep listening and your picks will appear here.')}</section>
-      {home.because && <section className="section-block">{Heading('BECAUSE YOU LISTENED TO', home.because.seed.title)}<div className="track-list">{home.because.tracks.slice(0, 5).map((t, i) => TrackRow({ track: t, index: i, context: home.because.tracks }))}</div></section>}
-      {home.artists.length > 0 && <section className="section-block">{Heading('FROM WHAT YOU PLAY AND LIKE', 'Your favourite artists')}<div className="pw-chip-row">{home.artists.map(a => <button className="pw-chip" key={a.key} onClick={() => searchYouTube(null, a.name)}>{a.name}</button>)}</div></section>}
+      <section className="section-block">{Heading('FROM YOUR LISTENING', 'Made for you', <button className="text-button" onClick={() => setActiveView('Your Library')}>See your library</button>)}
+        {home.madeForYou.length ? Rail(home.madeForYou, home.madeForYou, 'large') : homeStatus === 'loading' ? RailSkeleton : EmptyState(Music2, null, 'Keep listening and your picks will appear here.')}</section>
+      {home.because && <section className="section-block because-block">{Heading('BECAUSE YOU LISTENED TO', home.because.seed.title)}
+        <div className="because-layout"><button type="button" className="because-seed" onClick={() => playTrack(home.because.seed, 0, { context: home.because.tracks })} aria-label={`Play ${home.because.seed.title}`}><span className="cover"><img src={art(home.because.seed)} alt=""/></span><span>{home.because.seed.artist}</span></button>
+          <div className="track-list">{home.because.tracks.slice(0, 5).map((t, i) => TrackRow({ track: t, index: i, context: home.because.tracks }))}</div></div></section>}
+      {home.artists.length > 0 && <section className="section-block">{Heading('FROM WHAT YOU PLAY AND LIKE', 'Your favourite artists')}<div className="pw-chip-row artist-row">{home.artists.map(a => { const t = artistArt(a.key); return <button className="pw-chip artist-chip" key={a.key} onClick={() => searchYouTube(null, a.name)}><span className="cover">{t && <img src={art(t)} alt=""/>}</span>{a.name}</button>; })}</div></section>}
       {home.categories.length > 0 && <section className="section-block">{Heading('GUESSED FROM SONG TITLES', 'Your music categories')}<div className="pw-chip-row">{home.categories.map(c => <button className="pw-chip" key={c.name} onClick={() => searchYouTube(null, `${c.name} songs`)}>{c.name}</button>)}</div></section>}
-      {home.recentlyPlayed.length > 0 && <section className="section-block">{Heading('YOUR LISTENING HISTORY', 'Recently played')}<div className="track-list">{home.recentlyPlayed.slice(0, 5).map((t, i) => TrackRow({ track: t, index: i, context: home.recentlyPlayed }))}</div></section>}
-      {home.discover.length > 0 && <section className="section-block">{Heading('OUTSIDE YOUR USUAL ARTISTS', 'Discover something new')}{AlbumGrid(home.discover.slice(0, 4), home.discover)}</section>}
+      {home.recentlyPlayed.length > 0 && <section className="section-block">{Heading('YOUR LISTENING HISTORY', 'Recently played')}{Rail(home.recentlyPlayed, home.recentlyPlayed)}</section>}
+      {home.discover.length > 0 && <section className="section-block">{Heading('OUTSIDE YOUR USUAL ARTISTS', 'Discover something new')}{Rail(home.discover, home.discover)}</section>}
     </>;
 if (!session) {
   return (
@@ -1485,11 +1513,11 @@ if (!session) {
 
         <div className="content-scroll">
           {activeView === 'Home' ? <>
-            <section className={`hero-card ${preferencesReady && !home.empty ? 'compact' : ''}`}>
-              <div className="hero-copy"><span className="eyebrow"><span className="pulse-dot"/> MADE FOR YOUR MOMENT</span><h1>Find your<br/><em>frequency.</em></h1><p>All the sounds you love, in one place. Press play and let the day unfold.</p><button className="primary-button" onClick={() => playTrack(startList[0], 0, { context: startList })}><Play size={17} fill="currentColor"/> Start listening</button></div>
-              <div className="hero-visual"><div className="visual-ring ring-one"/><div className="visual-ring ring-two"/><div className="visual-disc"><Disc3 size={112} strokeWidth={1.1}/><span/></div><div className="floating-note note-one">♫</div><div className="floating-note note-two">♪</div><div className="visual-caption">SOUND ON <span>●</span></div></div>
-            </section>
+            <div className="home-view">
+            <header className="home-greeting"><h1>{greeting}</h1><p>{preferencesReady && !home.empty ? 'Picked from your own listening.' : 'Your personal music space.'}</p></header>
+            {homeTop}
             {homeSectionsView}
+            </div>
           </> : activeView === 'Explore' ? <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">DISCOVER SOMETHING NEW</span><h2>Explore music</h2></div></div><p className="explore-intro">A handpicked mix to get you started. Search above to find more on YouTube.</p><div className="track-list">{demoTracks.map((t, i) => TrackRow({ track: t, index: i, context: demoTracks }))}</div></section> : activeView === 'Search' ? <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">FIND YOUR NEXT FAVORITE</span><h2>Search results</h2></div></div>{error && <div className="notice" role="status"><Youtube size={17}/>{error}</div>}{searching ? <div className="empty-state" role="status">Searching YouTube...</div> : results.length ? <div className="track-list">{results.map((t, i) => TrackRow({ track: t, index: i, context: results }))}</div> : <div className="empty-state"><Search size={32}/><strong>{hasSearched && !error ? 'No results found' : hasSearched ? 'Search unavailable' : 'What do you want to hear?'}</strong><span>{hasSearched && !error ? 'Try another song, artist, or album.' : hasSearched ? 'Search could not be completed. Try again later.' : 'Search for a song, artist, or album above.'}</span></div>}</section> :
             <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">YOUR MUSIC, YOUR WAY</span><h2>{activeView.startsWith('playlist:') ? playlists.find(p => `playlist:${p.id}` === activeView)?.name : activeView}</h2></div></div>
               {activeView.startsWith('playlist:') ? (() => { const p = playlists.find(x => `playlist:${x.id}` === activeView); const items = p?.ids.map(id => [...(p.tracks || []), ...demoTracks, ...liked, ...recent].find(t => t.id === id)).filter(Boolean) || []; return items.length ? <div className="track-list">{items.map((t,i)=>TrackRow({ track: t, index: i, context: items }))}</div> : EmptyState(ListMusic, 'This playlist is ready for a soundtrack.', 'Use the add-to-playlist button on any song.'); })() :
