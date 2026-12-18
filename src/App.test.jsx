@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { render, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./supabaseClient', () => {
@@ -23,6 +23,9 @@ describe('now playing', () => {
     window.YT = { PlayerState: {}, Player: function Player() { return { setVolume() {}, destroy() {} }; } };
     const { container } = render(<App />);
     await waitFor(() => expect(container.querySelector('.player-track')).not.toBeNull());
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); }); // provider switches load
+    // Start from a list (the starter picks) so Next has songs to choose from without a search.
+    fireEvent.click(container.querySelector('.hero-copy .primary-button'));
     fireEvent.click(container.querySelector('.player-track'));
     const title = () => container.querySelector('.player-bar .player-track strong').textContent;
     const first = title();
