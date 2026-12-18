@@ -23,7 +23,7 @@ import { createDiagnostics, createPointerDiagnostics, detectBrowser, installBrow
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
   SkipBack, SkipForward, Shuffle, Repeat, Volume2, VolumeX, ListMusic,
-  MoreHorizontal, Music2, Headphones, X, Youtube, Disc3, Menu
+  ListPlus, Music2, Headphones, X, Youtube, Disc3, Menu
 } from 'lucide-react';
 
 // Starter picks: shown only as clearly labelled starter content (never as personalised recommendations)
@@ -1384,14 +1384,14 @@ useEffect(() => {
   // every render, so React rebuilt every row each clock tick and taps landing mid-rebuild were lost.
   const TrackRow = ({ track, index, context }) => (
     <div className={`track-row ${current?.id === track.id ? 'selected' : ''}`} key={track.id}>
-      <div className="track-index" onClick={() => playTrack(track, 0, { context })}>{current?.id === track.id && playbackDisplay.showPause ? <span className="playing-bars">▮▮</span> : index + 1}</div>
+      <div className="track-index" aria-hidden="true" onClick={() => playTrack(track, 0, { context })}>{current?.id === track.id && playbackDisplay.showPause ? <span className="playing-bars">▮▮</span> : index + 1}</div>
       <button className="track-art" aria-label={`Play ${track.title}`} onClick={() => playTrack(track, 0, { context })}><img src={track.thumbnail || thumb(track.id)} alt="" /></button>
       <button className="track-name" onClick={() => playTrack(track, 0, { context })}>
         <strong>{track.title}</strong><span>{track.artist}</span>
       </button>
       <span className="track-duration">{track.duration}</span>
       <button className={`icon-button like-button ${liked.some(t => t.id === track.id) ? 'liked' : ''}`} aria-label="Like song" onClick={() => toggleLike(track)}><Heart size={17} fill={liked.some(t => t.id === track.id) ? 'currentColor' : 'none'} /></button>
-      <button className="icon-button" aria-label="Add to queue" title="Add to queue" onClick={() => addToQueue(track)}><MoreHorizontal size={19} /></button>
+      <button className="icon-button" aria-label="Add to queue" title="Add to queue" onClick={() => addToQueue(track)}><ListPlus size={18} /></button>
       <button className="icon-button" aria-label="Add to playlist" title="Add to playlist" onClick={() => setPlaylistTrack(track)}><Plus size={18} /></button>
     </div>
   );
@@ -1442,35 +1442,35 @@ if (!session) {
 }
   return (
     <div className="app-shell" data-view={activeView} data-player-expanded={playerExpanded ? 'true' : 'false'}>
-      <aside className={`sidebar ${mobileNav ? 'open' : ''}`}>
+      <aside id="pw-sidebar" className={`sidebar ${mobileNav ? 'open' : ''}`}>
         <div className="brand"><div className="brand-mark"><Disc3 size={23}/></div><span>Purple<span>Wave</span></span><button className="mobile-close icon-button" aria-label="Close navigation" title="Close navigation" onClick={() => setMobileNav(false)}><X/></button></div>
         <div className="side-label">MENU</div>
         <nav>
           {[['Home', Home], ['Explore', Compass], ['Search', Search], ['Your Library', Library]].map(([label, Icon]) =>
-            <button key={label} className={`nav-link ${activeView === label ? 'active' : ''}`} onClick={() => { setActiveView(label); setMobileNav(false); }}><Icon size={19}/>{label}</button>
+            <button key={label} className={`nav-link ${activeView === label ? 'active' : ''}`} aria-current={activeView === label ? 'page' : undefined} onClick={() => { setActiveView(label); setMobileNav(false); }}><Icon size={19}/>{label}</button>
           )}
         </nav>
         <div className="side-label collection-label">YOUR COLLECTION</div>
         <nav>
-          <button className={`nav-link ${activeView === 'Liked Songs' ? 'active' : ''}`} onClick={() => { setActiveView('Liked Songs'); setMobileNav(false); }}><Heart size={19}/>Liked Songs</button>
-          <button className={`nav-link ${activeView === 'Recently Played' ? 'active' : ''}`} onClick={() => { setActiveView('Recently Played'); setMobileNav(false); }}><Clock3 size={19}/>Recently Played</button>
+          <button className={`nav-link ${activeView === 'Liked Songs' ? 'active' : ''}`} aria-current={activeView === 'Liked Songs' ? 'page' : undefined} onClick={() => { setActiveView('Liked Songs'); setMobileNav(false); }}><Heart size={19}/>Liked Songs</button>
+          <button className={`nav-link ${activeView === 'Recently Played' ? 'active' : ''}`} aria-current={activeView === 'Recently Played' ? 'page' : undefined} onClick={() => { setActiveView('Recently Played'); setMobileNav(false); }}><Clock3 size={19}/>Recently Played</button>
         </nav>
         <div className="playlist-heading"><span>PLAYLISTS</span><button className="icon-button" aria-label="Create playlist" title="Create playlist" onClick={() => { const name = prompt('Name your playlist'); if (name?.trim()) setPlaylists(p => [...p, { id: crypto.randomUUID(), name: name.trim(), ids: [] }]); }}><Plus size={18}/></button></div>
         <nav className="playlist-nav">
-          {playlists.map(p => <button className="nav-link" key={p.id} onClick={() => { setActiveView(`playlist:${p.id}`); setMobileNav(false); }}><ListMusic size={18}/>{p.name}</button>)}
+          {playlists.map(p => <button className={`nav-link ${activeView === `playlist:${p.id}` ? 'active' : ''}`} aria-current={activeView === `playlist:${p.id}` ? 'page' : undefined} key={p.id} onClick={() => { setActiveView(`playlist:${p.id}`); setMobileNav(false); }}><ListMusic size={18}/>{p.name}</button>)}
         </nav>
         <div className="sidebar-bottom"><div className="sound-orb"><Headphones size={22}/></div><strong>Your sound, your space.</strong><span>Find your next favorite.</span></div>{previewDiagnosticsEnabled && <button ref={reportProblemRef} type="button" className="nav-link" title="Saves a report file to send to whoever invited you">Report a problem (saves a file)</button>}
       </aside>
 
       <main className="main-area">
         <header className="topbar">
-          <button className="icon-button mobile-menu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><Menu/></button>
+          <button className="icon-button mobile-menu" aria-label="Open navigation" aria-controls="pw-sidebar" aria-expanded={mobileNav} onClick={() => setMobileNav(true)}><Menu/></button>
           <div className="top-greeting"><span>YOUR PERSONAL MUSIC SPACE</span><strong>Good vibes, on repeat.</strong></div>
           <form className="search-box" onSubmit={searchYouTube}><Search size={18}/><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search songs, artists, albums..." /><button type="submit" disabled={searching}>{searching ? '...' : 'Search'}</button></form>
-          <span style={{ fontSize: '11px', color: roomReady ? '#a77bff' : '#9c94ac', whiteSpace: 'nowrap' }}>{playbackMode === 'personal' ? 'Personal playback' : roomStatus}</span>
+          <span className="room-status" data-ready={roomReady ? 'true' : 'false'}>{playbackMode === 'personal' ? 'Personal playback' : roomStatus}</span>
           <div className="avatar">PW</div>
           <button onClick={handleLogout} className="sign-out-button">Sign Out</button>
-          <button className="sign-out-button" onClick={() => setSettingsOpen(v => !v)}>Settings</button>
+          <button className="sign-out-button" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(v => !v)}>Settings</button>
         </header>
 
         {settingsOpen && <section className="pw-settings-panel">
@@ -1506,14 +1506,14 @@ if (!session) {
       <div className={`player-bar ${playerExpanded ? 'expanded' : ''}`}>
         <div className="player-track" onClick={() => setPlayerExpanded(v => !v)}><img src={current ? thumb(current.id) : ''} alt=""/><div><strong>{current?.title || 'Choose a track'}</strong><span>{current?.artist || 'Your music is waiting'}</span></div><button className={`icon-button like-button ${liked.some(t => t.id === current?.id) ? 'liked' : ''}`} aria-label="Like current song" onClick={e => { e.stopPropagation(); current && toggleLike(current); }}><Heart size={18} fill={liked.some(t => t.id === current?.id) ? 'currentColor' : 'none'}/></button></div>
         <div className="player-controls"><div className="control-buttons"><button className={`icon-button ${shuffle ? 'control-active' : ''}`} aria-label="Shuffle" aria-pressed={shuffle} onClick={() => setShuffle(v => !v)}><Shuffle size={16}/></button><button className="icon-button" aria-label="Previous" onClick={previousTrack}><SkipBack size={19} fill="currentColor"/></button><button className="play-button" aria-label={playbackDisplay.showPause ? 'Pause' : 'Play'} onClick={togglePlay}>{playbackDisplay.showPause ? <Pause size={19} fill="currentColor"/> : <Play size={19} fill="currentColor"/>}</button><button className="icon-button" aria-label="Next" onClick={nextTrack}><SkipForward size={19} fill="currentColor"/></button><button className={`icon-button ${repeat ? 'control-active' : ''}`} aria-label="Repeat" aria-pressed={repeat} onClick={() => setRepeat(v => !v)}><Repeat size={16}/></button></div><div className="progress-line"><span>{formatTime(currentTime)}</span><input className="seek-slider" aria-label="Seek song" type="range" min="0" max={Math.max(1, trackDuration || parseDuration(current?.duration) || 1)} step="1" value={Math.min(currentTime, Math.max(1, trackDuration || parseDuration(current?.duration) || 1))} onPointerDown={() => { seekDragRef.current = true; }} onChange={e => seekDragRef.current ? setCurrentTime(Number(e.target.value) || 0) : seekToPosition(e.target.value)} onPointerUp={e => finishSeekDrag(e.currentTarget.value)} onPointerCancel={e => finishSeekDrag(e.currentTarget.value)} /><span>{formatTime(trackDuration || parseDuration(current?.duration))}</span></div></div>
-        <div className="player-extras"><button className={`icon-button ${queueOpen ? 'control-active' : ''}`} aria-label="Queue" onClick={() => setQueueOpen(v => !v)}><ListMusic size={19}/></button><button className="icon-button" aria-label={muted ? 'Unmute' : 'Mute'} onClick={() => setMuted(v => !v)}>{muted ? <VolumeX size={18}/> : <Volume2 size={18}/>}</button><input aria-label="Volume" type="range" min="0" max="100" value={muted ? 0 : volume} onChange={e => { setVolume(Number(e.target.value)); setMuted(false); }}/><span className="youtube-mark"><Youtube size={18}/></span></div>
+        <div className="player-extras"><button className={`icon-button ${queueOpen ? 'control-active' : ''}`} aria-label="Queue" aria-expanded={queueOpen} onClick={() => setQueueOpen(v => !v)}><ListMusic size={19}/></button><button className="icon-button" aria-label={muted ? 'Unmute' : 'Mute'} onClick={() => setMuted(v => !v)}>{muted ? <VolumeX size={18}/> : <Volume2 size={18}/>}</button><input aria-label="Volume" type="range" min="0" max="100" value={muted ? 0 : volume} onChange={e => { setVolume(Number(e.target.value)); setMuted(false); }}/><span className="youtube-mark"><Youtube size={18}/></span></div>
       </div>
 
       {playerExpanded && <div className="mobile-player-overlay">
         <button className="icon-button close-expanded" aria-label="Close Now Playing" onClick={() => setPlayerExpanded(false)}><X/></button>
         <div className="expanded-actions">
           <button className={`icon-button like-button ${liked.some(t => t.id === current?.id) ? 'liked' : ''}`} aria-label="Like current song" onClick={() => current && toggleLike(current)}><Heart size={18} fill={liked.some(t => t.id === current?.id) ? 'currentColor' : 'none'}/></button>
-          <button className={`icon-button ${queueOpen ? 'control-active' : ''}`} aria-label="Queue" onClick={() => setQueueOpen(v => !v)}><ListMusic size={18}/></button>
+          <button className={`icon-button ${queueOpen ? 'control-active' : ''}`} aria-label="Queue" aria-expanded={queueOpen} onClick={() => setQueueOpen(v => !v)}><ListMusic size={18}/></button>
         </div>
         <span className="eyebrow">NOW PLAYING</span>
         <img className="expanded-art" src={current ? thumb(current.id) : ''} alt=""/>
@@ -1535,7 +1535,7 @@ if (!session) {
           <button type="button" className="text-button" onClick={() => dismissIframeCandidate(iframeCandidate.token)}>Dismiss</button>
         </div>
       </section>}
-      {toast && <div className="toast">{toast}</div>}
+      {toast && <div className="toast" role="status" aria-live="polite">{toast}</div>}
     </div>
   );
 }

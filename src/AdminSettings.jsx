@@ -9,6 +9,7 @@ import { createJioSaavnProvider } from './providers/jiosaavnProvider.js';
 import { createGaanaProvider } from './providers/gaanaProvider.js';
 
 const NAMES = { jiosaavn: 'JioSaavn', gaana: 'Gaana', youtube: 'YouTube' };
+const UNAVAILABLE_TEXT = 'Unavailable; authorised integration required';
 const ROLES = { jiosaavn: 'Primary', gaana: 'First fallback', youtube: 'Final fallback' };
 
 function errorText(error) {
@@ -82,10 +83,15 @@ export default function AdminSettings({ client, youtubeConfigured, storage, onCh
       {!loaded && snapshot && <div className="notice" role="alert">Could not load the current provider settings, so the switches are locked. <button className="text-button" type="button" onClick={loadSettings}>Try again</button></div>}
       {PROVIDER_PRIORITY.map((id, index) => {
         const on = Boolean(snapshot?.enabled[id]);
+        const status = !configured[id]
+          ? `${UNAVAILABLE_TEXT}${on ? ' · Switch is on but has no effect' : ''}`
+          : loaded && on ? 'Active and configured' : `${loaded ? 'Off for everyone' : 'Status unknown'} · Configured`;
+        // A provider without an authorised integration can be switched off but never on.
+        const locked = !configured[id] && !on;
         return (
           <div className="pw-setting-row" key={id}>
-            <div><strong>{index + 1}. {NAMES[id]} <small>· {ROLES[id]}</small></strong><span>{loaded ? `${on ? 'On' : 'Off'} for everyone` : 'Status unknown'} · {configured[id] ? 'Configured' : 'Not configured'}</span></div>
-            <button className={`pw-toggle ${on ? 'on' : ''}`} role="switch" aria-checked={on} aria-label={`${NAMES[id]} for everyone`} disabled={!loaded || busy !== null} onClick={() => change(id, !on)}><span/></button>
+            <div><strong>{index + 1}. {NAMES[id]} <small>· {ROLES[id]}</small></strong><span>{status}</span></div>
+            <button className={`pw-toggle ${on ? 'on' : ''}`} role="switch" aria-checked={on} aria-label={`${NAMES[id]} for everyone`} disabled={!loaded || busy !== null || locked} onClick={() => change(id, !on)}><span/></button>
           </div>
         );
       })}

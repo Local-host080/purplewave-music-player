@@ -1,5 +1,14 @@
 # Provider integration plan: JioSaavn → Gaana → YouTube
 
+## Current strategy: YouTube only (decided 2026-12-18)
+
+YouTube is the only active provider. JioSaavn and Gaana are paused until an authorised integration
+exists: the code keeps them as unconfigured placeholders (`isConfigured()` is `false`), so the
+manager skips them whatever the shared switches say, and no network call is made for them.
+Admin Settings shows them as "Unavailable; authorised integration required" and cannot switch
+them on. The manager, priority order, adapters and switches stay in place for a future legitimate
+provider. Wrapper findings (JioSaavn policy; Gaana wrappers all decrypt stream paths) are above.
+
 ## Off switch
 
 One device setting covers JioSaavn and Gaana together; it never covers YouTube. Admins also have
