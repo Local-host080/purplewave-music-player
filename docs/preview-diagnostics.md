@@ -8,6 +8,8 @@ Events are sanitized and held in memory only; there is no telemetry and nothing 
 
 On a preview, open **Settings → Preview diagnostics → Export QA report**. This downloads a JSON report (schema version 2) with a readable single-client timeline and structured events to the tester's device. Nothing is uploaded; closing/reloading the page clears the in-memory buffer. Local development can be disabled by unsetting `VITE_PW_DIAGNOSTICS` and restarting Vite.
 
+Testers can also open the side menu and choose **Report a problem**, which saves the same report. The report includes the build's commit, and failed sign-ins are recorded by error code only.
+
 ## Current limits
 
 This PR does not add an ingestion endpoint, durable private report storage, upload batching/retry, cross-device pairing/merged timelines, or a GitHub Actions artifact index. Those require an authenticated, preview-only private destination and retention policy; browser code must not contain a GitHub or Vercel write token, and no production database is used. Until that destination and pairing flow exist, QA reports require an explicit local download and cannot be retrieved automatically by reviewers.

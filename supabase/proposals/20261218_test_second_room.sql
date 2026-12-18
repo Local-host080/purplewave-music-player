@@ -1,0 +1,10 @@
+-- Applied to Test_purplewave (txoezowtmrhrltnkzpsw) only, as migration
+-- `second_room_for_testers`, with the owner's approval. Never run on production.
+--
+-- Two private rooms, two accounts each: the owner and partner keep
+-- purplewave-private; the two testers get purplewave-testers. The migration
+-- inserted that room row, rewrote the three pw_room policies to match each
+-- room to its own pair, and replaced pw_publish_room_command so a caller can
+-- write only their own room. See src/roomAuthorization.js for the mapping.
+-- To undo: restore the policies and function from migration
+-- `initial_schema_from_production` and delete the purplewave-testers row.

@@ -282,7 +282,7 @@ test('App.jsx makes no direct loadVideoById or cueVideoById call', () => {
   const direct = source.split('\n').filter(line => /\.(loadVideoById|cueVideoById)\s*(\?\.)?\s*\(/.test(line));
   assert.deepEqual(direct, []);
   assert.equal((source.match(/requestPlayerVideo\(player, '(load|cue)'/g) || []).length, 9);
-  assert.equal((source.match(/recordPendingLoad\(pendingLoadRef, initialVideoId, Date\.now\(\)\);\n\s*youtubePlayerRef\.current = new window\.YT\.Player/g) || []).length, 1);
+  assert.equal((source.match(/recordPendingLoad\(pendingLoadRef, initialVideoId, Date\.now\(\)\);\r?\n\s*youtubePlayerRef\.current = new window\.YT\.Player/g) || []).length, 1);
 });
 
 // Phase 3: samples too far apart (a suspended or throttled tab) do not count as consecutive.

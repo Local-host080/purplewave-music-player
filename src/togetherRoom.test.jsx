@@ -79,6 +79,16 @@ describe('rejoining Together Mode after a refresh', () => {
     expect(app.yt.time).toBeGreaterThan(roomPosition() - 3);
   });
 
+  it('keeps the title of the song already showing when the room confirms it', async () => {
+    rejoinScenario();
+    // A song outside the built-in list, as a search result is.
+    localStorage.setItem('purplewave-session-recovery-v1', localStorage.getItem('purplewave-session-recovery-v1').replace(HELLO, 'srch0000001'));
+    state.room.current_video_id = 'srch0000001';
+    mountWithPlayer();
+    await waitFor(() => expect(document.body.textContent).toContain('Together room connected'));
+    expect(document.querySelector('.player-bar .player-track strong').textContent).toBe('Hello');
+  });
+
   it('moves to the room position when the player is ready before the room loads', async () => {
     rejoinScenario();
     let releaseRoom;
