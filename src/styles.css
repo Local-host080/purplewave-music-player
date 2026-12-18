@@ -2120,6 +2120,7 @@ footer { color: var(--pw-color-text-3); padding-bottom: 22px; }
 .empty-state.compact{min-height:0;padding:24px 18px;border:1px dashed var(--line);border-radius:14px}
 .empty-state.compact .primary-button{margin-top:6px;padding:9px 14px}
 .empty-state.compact .primary-button svg{color:currentColor}
+
 /* --------------------------------------------------------------------------
    Design-system foundations (Phase 2). Values come from design-tokens.css.
    -------------------------------------------------------------------------- */
@@ -2150,7 +2151,7 @@ footer { color: var(--pw-color-text-3); padding-bottom: 22px; }
    drag handle plus both view labels must still fit inside it. The handle keeps its full touch size. */
 @media (max-width: 340px) {
   .app-shell[data-player-expanded="true"] .youtube-player-panel .youtube-view-switch button { padding: 3px 2px !important; font-size: 10px !important; }
-}
+}
 
 /* ==========================================================================
    Home redesign. Scoped to .home-view; built on the design tokens.
