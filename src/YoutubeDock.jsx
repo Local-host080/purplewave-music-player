@@ -71,14 +71,16 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
 
   // Clamp the position the user chose (requestedLeft/Top) to the current layout. Clamping from the
   // last clamped value ratcheted: a header that was briefly taller at load pushed the saved top down for
-  // good. A side-column layout also places a dock that has never been moved, as that column has no CSS anchor.
+  // good. A side-column layout always places a dock that has never been moved, as that column has no CSS anchor.
   const reclampDock = prev => {
     if (prev.hidden) return prev;
-    if (prev.left === null || prev.top === null) {
-      return isSideDockLayout() ? { ...prev, ...clamp(innerWidth, innerHeight) } : prev;
-    }
-    const next = clamp(prev.requestedLeft ?? prev.left, prev.requestedTop ?? prev.top);
-    return next.left === prev.left && next.top === prev.top ? prev : { ...prev, ...next };
+    // A saved left/top without a request is an earlier automatic placement, not the user's choice.
+    const automatic = isSideDockLayout() && prev.requestedLeft == null;
+    // Back outside the side column, a placement made for it gives way to the CSS anchor again.
+    if (prev.auto && prev.requestedLeft == null && !isSideDockLayout()) return { ...prev, left: null, top: null, auto: false };
+    if (!automatic && (prev.left === null || prev.top === null)) return prev;
+    const next = automatic ? clamp(innerWidth, innerHeight) : clamp(prev.requestedLeft ?? prev.left, prev.requestedTop ?? prev.top);
+    return next.left === prev.left && next.top === prev.top ? prev : { ...prev, ...next, ...(automatic && { auto: true }) };
   };
 
   const handleKeyDown = event => {
