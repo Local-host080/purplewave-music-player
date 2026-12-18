@@ -2118,3 +2118,21 @@ footer { color: #82768f; padding-bottom: 22px; }
 .pw-chip:hover{background:rgba(163,119,255,.13)}
 .queue-entry{display:flex;align-items:center;gap:6px}
 .queue-note{font-size:10px;color:var(--muted);margin:4px 0}
+
+/* Home polish. A short banner once the account has its own music, so that music shows first. */
+.hero-card.compact{min-height:0;padding:20px 26px;align-items:center}
+.hero-card.compact .hero-visual,.hero-card.compact .eyebrow,.hero-card.compact p{display:none}
+.hero-card.compact .hero-copy{max-width:none;width:100%;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px}
+.hero-card.compact h1{font-size:clamp(22px,2.4vw,30px);letter-spacing:-1px;margin:0}
+.hero-card.compact h1 br{display:none}
+.hero-card.compact h1 em{margin-left:.25em}
+
+/* On wide screens the video dock in its default place gets its own column instead of covering the page.
+   A dock the listener has moved or hidden takes no space. */
+@media (min-width:1200px){
+  .app-shell[data-dock-layout="stack"][data-dock-placement="default"]:not([data-player-expanded="true"]) .content-scroll{max-width:none;padding-right:calc(var(--pw-dock-side-reserve,0px) + 24px)}
+}
+
+.empty-state.compact{min-height:0;padding:24px 18px;border:1px dashed var(--line);border-radius:14px}
+.empty-state.compact .primary-button{margin-top:6px;padding:9px 14px}
+.empty-state.compact .primary-button svg{color:currentColor}
