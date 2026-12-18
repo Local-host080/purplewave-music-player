@@ -96,12 +96,21 @@ describe('home sections', () => {
     const discoverPool = [t('d1', 'New Thing', 'Fresh Artist'), t('d2', 'Old Fav', 'Arijit Singh')];
     const home = buildHomeSections({ profile, history: rows, searched: { made: arijit, discover: discoverPool }, lastPlayed: rows[0] });
     expect(home.empty).toBe(false);
-    expect(home.madeForYou.map(x => x.id)).toEqual([arijit[1].id, arijit[2].id]); // recently played left out
+    expect(home.madeForYou.map(x => x.id).slice(0, 2)).toEqual([arijit[1].id, arijit[2].id]); // recently played go last
     expect(home.because.seed.id).toBe(arijit[0].id);
     expect(home.artists[0].name).toBe('Arijit Singh');
     expect(home.categories[0].name).toBe('romantic');
     expect(home.recentlyPlayed.map(x => x.id)).toEqual(rows.map(x => x.id));
     expect(home.discover.map(x => x.id)).toEqual([discoverPool[0].id]); // only artists new to this account
+  });
+});
+
+describe('home sections without YouTube results', () => {
+  it('Made for you still shows the account\'s own songs when every one was played recently', () => {
+    const rows = history([arijit[0], arijit[1]]);
+    const profile = buildTasteProfile({ history: rows });
+    const home = buildHomeSections({ profile, history: rows, searched: {}, lastPlayed: rows[0] });
+    expect(home.madeForYou.map(x => x.id).sort()).toEqual([arijit[0].id, arijit[1].id].sort());
   });
 });
 

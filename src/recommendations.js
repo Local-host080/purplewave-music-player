@@ -163,8 +163,10 @@ export function buildHomeSections({ profile, history = [], favorites = [], searc
   const recent = new Set(profile.recentIds);
   const topKeys = new Set(profile.artists.slice(0, 5).map(a => a.key));
   const known = new Set(profile.artists.map(a => a.key));
-  const rank = (tracks, seed) => uniqueTracks(tracks).filter(t => !recent.has(t.id))
-    .map((t, i) => ({ t, i, s: scoreCandidate(t, { seed, profile }) })).sort((a, b) => b.s - a.s || a.i - b.i).map(x => x.t);
+  // Recently played songs go last rather than away, so a short history (or no YouTube results) still
+  // leaves the account's own songs to show.
+  const rank = (tracks, seed) => uniqueTracks(tracks)
+    .map((t, i) => ({ t, i, s: scoreCandidate(t, { seed, profile }) - (recent.has(t.id) ? 100 : 0) })).sort((a, b) => b.s - a.s || a.i - b.i).map(x => x.t);
   const ownPicks = uniqueTracks([...favorites, ...history]).filter(t => topKeys.has(artistKey(t)));
   const madeForYou = rank([...(searched.made || []), ...ownPicks], profile.artists[0] ? { artist: profile.artists[0].name, title: '' } : null).slice(0, limit);
   const becauseSeed = lastPlayed || history[0] || null;
