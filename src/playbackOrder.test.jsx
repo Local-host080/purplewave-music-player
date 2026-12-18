@@ -202,6 +202,26 @@ describe('shared provider switches', () => {
     expect(toast(app)).toBe('');
   });
 
+  // The app and the provider manager must agree: JioSaavn and Gaana are not configured, so a song
+  // tap plays through YouTube exactly when YouTube's shared switch is on, whatever the other two say.
+  it.each([0, 1, 2, 3, 4, 5, 6, 7].map(bits => ({ jiosaavn: Boolean(bits & 4), gaana: Boolean(bits & 2), youtube: Boolean(bits & 1) })))(
+    'switch combination %j: a song tap plays only if YouTube is on',
+    async combination => {
+      state.providers = { ...combination };
+      const app = await open();
+      await settle();
+      app.click('.primary-button');
+      if (combination.youtube) {
+        expect(app.yt.videoId).toMatch(/^[A-Za-z0-9_-]{11}$/);
+        expect(toast(app)).toBe('');
+      } else {
+        expect(app.yt.videoId).toBeNull();
+        expect(toast(app)).toContain('an Admin has turned off YouTube');
+        expect(published()).toHaveLength(0);
+      }
+    },
+  );
+
   it('YouTube off for everyone: a song tap loads nothing and tells the user why', async () => {
     state.providers.youtube = false;
     const app = await open();

@@ -40,6 +40,13 @@ export function createProviderManager({ providers, settings, now = () => Date.no
     }
   }
 
+  // A provider that resolves with nothing playable has failed; it must not be reported as playing.
+  async function resolveReference(provider, candidate, attempt) {
+    const reference = await step(signal => provider.resolvePlayback(candidate, { signal }), attempt);
+    if (!reference || typeof reference !== 'object') throw new ProviderError('invalid_response', 'The provider returned nothing playable.', provider.id);
+    return reference;
+  }
+
   async function tryProvider(provider, track, startPlayback, attempt) {
     const checkEnabled = () => {
       if (!settings.isEnabled(provider.id)) throw new ProviderError('disabled', 'Provider was switched off.', provider.id);
@@ -53,7 +60,7 @@ export function createProviderManager({ providers, settings, now = () => Date.no
         if (!candidate) throw new ProviderError('no_match', 'No matching recording.', provider.id);
       }
       checkEnabled();
-      reference = await step(signal => provider.resolvePlayback(candidate, { signal }), attempt);
+      reference = await resolveReference(provider, candidate, attempt);
     } catch (error) {
       // Only an outage cools a provider down; YouTube is the last resort and never is.
       if (OUTAGE_CODES.has(error.code) && provider.id !== 'youtube') coolingUntil.set(provider.id, now() + cooldownMs);
@@ -65,7 +72,7 @@ export function createProviderManager({ providers, settings, now = () => Date.no
     } catch (error) {
       if (error.code !== 'stream_expired') throw error;
       checkEnabled();
-      reference = await step(signal => provider.resolvePlayback(candidate, { signal }), attempt);
+      reference = await resolveReference(provider, candidate, attempt);
       await step(signal => startPlayback(reference, { signal }), attempt);
     }
     checkEnabled();
