@@ -1,0 +1,139 @@
+/* ==========================================================================
+   PurpleWave design tokens — the single source for colour, type, spacing,
+   radii, elevation, layering and motion. Loaded before styles.css.
+
+   Rules of use
+   - Components use these tokens instead of literal values.
+   - Values here keep the existing PurpleWave identity: the same dark-violet
+     base, one violet accent, Space Grotesk headings and DM Sans text.
+   - The legacy variable names at the end are aliases, so older rules keep
+     working while they are migrated.
+   - Not here on purpose: the --pw-safe-*, --pw-dock-* and --pw-expanded-dock-*
+     variables. They are part of the floating player's positioning contract
+     (read and written by YoutubeDock.jsx) and stay in styles.css.
+   ========================================================================== */
+:root {
+  color-scheme: dark;
+
+  /* Colour: surfaces, darkest to lightest */
+  --pw-color-bg: #0d0a14;
+  --pw-color-surface-1: #171221;            /* sidebar, bars, cards at rest */
+  --pw-color-surface-2: #20182d;            /* raised cards, panels */
+  --pw-color-surface-3: #2a2039;            /* hover, pressed, inputs */
+  --pw-color-surface-overlay: rgba(24, 18, 35, .98); /* popovers, dialogs */
+  --pw-color-scrim: rgba(8, 6, 12, .6);
+
+  /* Colour: lines */
+  --pw-color-border: rgba(220, 197, 255, .12);
+  --pw-color-border-strong: rgba(205, 176, 247, .20);
+  --pw-color-border-accent: rgba(190, 151, 255, .38);
+
+  /* Colour: text. All pass WCAG AA (4.5:1) on every surface above. */
+  --pw-color-text-1: #f4eefc;               /* titles, primary text */
+  --pw-color-text-2: #b7adc6;               /* secondary text, artists */
+  --pw-color-text-3: #9a8fa9;               /* captions, timestamps, hints */
+  --pw-color-text-on-accent: #1d1329;       /* text on violet fills */
+
+  /* Colour: the one accent */
+  --pw-color-accent: #a77bff;
+  --pw-color-accent-strong: #8757d5;
+  --pw-color-accent-bright: #b18aff;        /* sliders, thumbs, small marks */
+  --pw-color-accent-text: #c6a6ff;          /* accent used as text on dark */
+  --pw-color-accent-soft: rgba(167, 123, 255, .14);
+  --pw-color-accent-fill: linear-gradient(145deg, #d0b4ff, #9a68e2); /* play + primary buttons only */
+
+  /* Colour: status */
+  --pw-color-danger-text: #ffc2cf;
+  --pw-color-danger-bg: rgba(128, 45, 75, .14);
+  --pw-color-danger-border: rgba(255, 150, 174, .22);
+  --pw-color-success-text: #c9b3f2;
+
+  /* Colour: focus */
+  --pw-color-focus: #c7a8ff;
+
+  /* Type */
+  --pw-font-sans: 'DM Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --pw-font-display: 'Space Grotesk', 'DM Sans', system-ui, sans-serif;
+  /* Scale. 11px is the floor, kept for dense chrome (labels, timestamps, the
+     player dock); readable content starts at 12px. */
+  --pw-text-2xs: 11px;
+  --pw-text-xs: 12px;
+  --pw-text-sm: 13px;
+  --pw-text-md: 14px;
+  --pw-text-lg: 16px;                       /* also the iOS no-zoom minimum for inputs */
+  --pw-text-xl: 20px;
+  --pw-text-2xl: 24px;
+  --pw-text-3xl: 32px;
+  --pw-leading-tight: 1.2;
+  --pw-leading-normal: 1.5;
+  --pw-leading-relaxed: 1.65;
+  --pw-weight-regular: 400;
+  --pw-weight-medium: 500;
+  --pw-weight-semibold: 600;
+  --pw-weight-bold: 700;
+  --pw-tracking-display: -.02em;
+  --pw-tracking-caps: .12em;                /* small uppercase labels */
+
+  /* Spacing: 4px base */
+  --pw-space-1: 4px;
+  --pw-space-2: 8px;
+  --pw-space-3: 12px;
+  --pw-space-4: 16px;
+  --pw-space-5: 20px;
+  --pw-space-6: 24px;
+  --pw-space-8: 32px;
+  --pw-space-10: 40px;
+  --pw-space-12: 48px;
+
+  /* Radii */
+  --pw-radius-xs: 6px;                      /* chips, tiny controls */
+  --pw-radius-sm: 8px;                      /* buttons, inputs, thumbnails */
+  --pw-radius-md: 12px;                     /* cards, rows, menus */
+  --pw-radius-lg: 16px;                     /* panels, lists */
+  --pw-radius-xl: 20px;                     /* large surfaces, dialogs */
+  --pw-radius-2xl: 24px;                    /* hero, artwork */
+  --pw-radius-pill: 999px;
+
+  /* Elevation */
+  --pw-shadow-1: 0 4px 14px rgba(0, 0, 0, .22);            /* raised: hovered cards, buttons */
+  --pw-shadow-2: 0 14px 38px rgba(0, 0, 0, .34);           /* floating: bars, panels, dock */
+  --pw-shadow-3: 0 24px 70px rgba(0, 0, 0, .48);           /* overlay: dialogs, popovers */
+  --pw-shadow-accent: 0 8px 24px rgba(145, 93, 216, .26);  /* the play/primary button only */
+
+  /* Layering, lowest to highest. Values match the existing stack exactly. */
+  --pw-z-nav: 20;                           /* desktop sidebar */
+  --pw-z-chrome: 30;                        /* playback bar; dock on Home */
+  --pw-z-chrome-raised: 34;                 /* playback bar under Now Playing */
+  --pw-z-overlay: 35;                       /* Now Playing */
+  --pw-z-floating: 37;                      /* YouTube dock */
+  --pw-z-floating-top: 42;                  /* YouTube dock over Now Playing */
+  --pw-z-popover: 45;                       /* queue panel */
+  --pw-z-prompt: 46;                        /* "YouTube is playing a different video" */
+  --pw-z-drawer: 50;                        /* mobile navigation, toast */
+  --pw-z-dialog: 60;                        /* playlist picker */
+
+  /* Motion */
+  --pw-ease: cubic-bezier(.2, .8, .2, 1);
+  --pw-duration-fast: .15s;                 /* hover, press */
+  --pw-duration-base: .24s;                 /* entrances, panels */
+
+  /* Touch */
+  --pw-target-min: 44px;
+
+  /* Legacy aliases (pre-token names still used in styles.css) */
+  --bg: var(--pw-color-bg);
+  --panel: var(--pw-color-surface-1);
+  --panel2: var(--pw-color-surface-2);
+  --muted: var(--pw-color-text-2);
+  --purple: var(--pw-color-accent-bright);
+  --purple2: var(--pw-color-accent-strong);
+  --line: var(--pw-color-border);
+  --pw-ink: var(--pw-color-text-1);
+  --pw-muted: var(--pw-color-text-2);
+  --pw-soft: var(--pw-color-text-3);
+  --pw-violet: var(--pw-color-accent-bright);
+  --pw-violet-2: var(--pw-color-accent-strong);
+  --pw-panel: rgba(25, 18, 36, .82);
+  --pw-line: var(--pw-color-border);
+  --pw-glow: 0 18px 55px rgba(99, 55, 158, .18);
+}
