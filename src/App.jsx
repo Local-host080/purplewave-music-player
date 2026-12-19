@@ -1484,6 +1484,31 @@ useEffect(() => {
       </>}
   </div>;
 
+  // Library, Liked Songs, Recently Played and playlists share one header and song list.
+  const createPlaylist = () => { const name = prompt('Name your playlist'); if (name?.trim()) setPlaylists(p => [...p, { id: crypto.randomUUID(), name: name.trim(), ids: [] }]); };
+  const playlistItems = p => p?.ids.map(id => [...(p.tracks || []), ...demoTracks, ...liked, ...recent].find(t => t.id === id)).filter(Boolean) || [];
+  const songCount = n => `${n} ${n === 1 ? 'song' : 'songs'}`;
+  const Cover = (items, Icon) => <span className={`collection-cover ${items.length >= 4 ? 'grid' : ''}`} aria-hidden="true">{items.length ? items.slice(0, items.length >= 4 ? 4 : 1).map(t => <span className="cover" key={t.id}><img src={art(t)} alt="" loading="lazy"/></span>) : <Icon size={32}/>}</span>;
+  const libraryView = () => {
+    const playlist = playlists.find(p => `playlist:${p.id}` === activeView);
+    const isLibrary = activeView === 'Your Library';
+    const items = activeView.startsWith('playlist:') ? playlistItems(playlist) : visibleTracks;
+    const title = playlist?.name || activeView;
+    const Icon = playlist ? ListMusic : activeView === 'Liked Songs' ? Heart : activeView === 'Recently Played' ? Clock3 : Library;
+    const collections = [['Liked Songs', 'Liked Songs', liked, Heart], ['Recently Played', 'Recently Played', recent, Clock3], ...playlists.map(p => [`playlist:${p.id}`, p.name, playlistItems(p), ListMusic])];
+    return <div className="home-view library-view">
+      <header className="collection-header">{Cover(items, Icon)}<div><span className="eyebrow">{playlist ? 'PLAYLIST' : 'YOUR MUSIC'}</span><h1>{title}</h1><p>{songCount(items.length)}</p>
+        {items.length > 0 && <button type="button" className="primary-button" onClick={() => playTrack(items[0], 0, { context: items })}><Play size={17} fill="currentColor"/> Play all</button>}</div></header>
+      {isLibrary && <section className="section-block">{Heading('COLLECTIONS', 'Your playlists', <button type="button" className="text-button" onClick={createPlaylist}>New playlist</button>)}
+        <div className="collection-grid">{collections.map(([view, name, tracks, CardIcon]) => <button type="button" className="collection-card" key={view} onClick={() => setActiveView(view)}>{Cover(tracks, CardIcon)}<strong>{name}</strong><span>{songCount(tracks.length)}</span></button>)}</div></section>}
+      <section className="section-block">{isLibrary && Heading('LIKED AND RECENTLY PLAYED', 'Your songs')}
+        {items.length ? <div className="track-list">{items.map((t, i) => TrackRow({ track: t, index: i, context: items }))}</div>
+          : playlist ? EmptyState(ListMusic, 'This playlist is ready for a soundtrack.', 'Use the add-to-playlist button on any song.')
+          : EmptyState(Music2, 'Nothing here just yet.', 'Play a song or save one to build your collection.')}
+      </section>
+    </div>;
+  };
+
 if (!session) {
   return (
     <main className="login-screen">
@@ -1522,7 +1547,7 @@ if (!session) {
           <button className={`nav-link ${activeView === 'Liked Songs' ? 'active' : ''}`} aria-current={activeView === 'Liked Songs' ? 'page' : undefined} onClick={() => { setActiveView('Liked Songs'); setMobileNav(false); }}><Heart size={19}/>Liked Songs</button>
           <button className={`nav-link ${activeView === 'Recently Played' ? 'active' : ''}`} aria-current={activeView === 'Recently Played' ? 'page' : undefined} onClick={() => { setActiveView('Recently Played'); setMobileNav(false); }}><Clock3 size={19}/>Recently Played</button>
         </nav>
-        <div className="playlist-heading"><span>PLAYLISTS</span><button className="icon-button" aria-label="Create playlist" title="Create playlist" onClick={() => { const name = prompt('Name your playlist'); if (name?.trim()) setPlaylists(p => [...p, { id: crypto.randomUUID(), name: name.trim(), ids: [] }]); }}><Plus size={18}/></button></div>
+        <div className="playlist-heading"><span>PLAYLISTS</span><button className="icon-button" aria-label="Create playlist" title="Create playlist" onClick={createPlaylist}><Plus size={18}/></button></div>
         <nav className="playlist-nav">
           {playlists.map(p => <button className={`nav-link ${activeView === `playlist:${p.id}` ? 'active' : ''}`} aria-current={activeView === `playlist:${p.id}` ? 'page' : undefined} key={p.id} onClick={() => { setActiveView(`playlist:${p.id}`); setMobileNav(false); }}><ListMusic size={18}/>{p.name}</button>)}
         </nav>
@@ -1557,11 +1582,7 @@ if (!session) {
             {homeTop}
             {homeSectionsView}
             </div>
-          </> : activeView === 'Explore' ? exploreView : activeView === 'Search' ? searchView :
-            <section className="section-block page-section"><div className="section-heading"><div><span className="eyebrow">YOUR MUSIC, YOUR WAY</span><h2>{activeView.startsWith('playlist:') ? playlists.find(p => `playlist:${p.id}` === activeView)?.name : activeView}</h2></div></div>
-              {activeView.startsWith('playlist:') ? (() => { const p = playlists.find(x => `playlist:${x.id}` === activeView); const items = p?.ids.map(id => [...(p.tracks || []), ...demoTracks, ...liked, ...recent].find(t => t.id === id)).filter(Boolean) || []; return items.length ? <div className="track-list">{items.map((t,i)=>TrackRow({ track: t, index: i, context: items }))}</div> : EmptyState(ListMusic, 'This playlist is ready for a soundtrack.', 'Use the add-to-playlist button on any song.'); })() :
-              visibleTracks.length ? <div className="track-list">{visibleTracks.map((t,i)=>TrackRow({ track: t, index: i, context: visibleTracks }))}</div> : EmptyState(Music2, 'Nothing here just yet.', 'Play a song or save one to build your collection.')}
-            </section>}
+          </> : activeView === 'Explore' ? exploreView : activeView === 'Search' ? searchView : libraryView()}
           <footer>Made for listening <span>✦</span> PurpleWave</footer>
         </div>
       </main>
