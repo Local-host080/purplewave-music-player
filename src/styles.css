@@ -2364,3 +2364,11 @@ footer { color: var(--pw-color-text-3); padding-bottom: 22px; }
 .pw-settings-panel > .pw-setting-row { grid-column: auto; margin: 0; padding: var(--pw-space-4); border: 1px solid var(--pw-color-border); border-radius: var(--pw-radius-lg); background: var(--pw-color-surface-2); }
 .together-status .together-pill { flex: 0 0 auto; padding: var(--pw-space-1) var(--pw-space-3); border: 1px solid var(--pw-color-border-strong); border-radius: var(--pw-radius-pill); color: var(--pw-color-text-2); font-size: var(--pw-text-xs); font-weight: var(--pw-weight-bold); }
 .together-status[data-ready="true"] .together-pill { border-color: var(--pw-color-border-accent); background: var(--pw-color-accent-soft); color: var(--pw-color-accent-text); }
+
+/* Phone top bar: menu, section and actions share one row; search and status sit below. */
+@media (max-width: 760px) {
+  .topbar .avatar { display: none; }
+  .topbar .top-greeting { flex: 1 1 0; min-width: 0; }
+  .topbar .sign-out-button { padding-inline: var(--pw-space-3); }
+  .topbar .room-status { order: 4; flex-basis: 100%; text-align: center; }
+}
