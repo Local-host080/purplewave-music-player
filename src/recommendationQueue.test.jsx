@@ -310,3 +310,18 @@ describe('Together Mode', () => {
     expect(app.title()).toBe('Channa Mereya'); // known from this device's own results
   });
 });
+
+describe('Explore and Search', () => {
+  it('a mood tile searches YouTube and shows the top result and song list', async () => {
+    SEARCHES['lofi songs'] = [A1, A2];
+    const app = await open();
+    fireEvent.click([...app.container.querySelectorAll('button')].find(b => b.textContent.trim() === 'Explore'));
+    fireEvent.click([...app.container.querySelectorAll('.mood-tile')].find(b => b.textContent === 'Lo-fi'));
+    await waitFor(() => expect(app.container.querySelectorAll('.track-row')).toHaveLength(2));
+    expect(app.yt.searches).toContain('lofi songs');
+    expect(app.container.querySelector('h1').textContent).toContain('lofi songs');
+    expect(app.container.querySelector('.top-result .home-hero-title').textContent).toBe('Tum Hi Ho');
+    fireEvent.click(app.container.querySelector('.top-result .primary-button'));
+    expect(app.title()).toBe('Tum Hi Ho');
+  });
+});

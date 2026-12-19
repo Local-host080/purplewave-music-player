@@ -2284,3 +2284,29 @@ footer { color: var(--pw-color-text-3); padding-bottom: 22px; }
   .home-view .artist-chip .cover { width: 88px; }
 }
 @media (max-width: 360px) { .home-view { --home-bleed: 11px; } .home-hero-art { width: 84px; } }
+
+/* Explore and Search share the Home building blocks (.home-view); only what is new lives here. */
+.discover-view .home-greeting h1 em { font-style: normal; color: var(--pw-color-accent-text); overflow-wrap: anywhere; }
+.mood-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--pw-space-3); }
+.mood-tile { position: relative; overflow: hidden; min-height: 96px; padding: var(--pw-space-4); display: flex; align-items: flex-end; text-align: left; border-radius: var(--pw-radius-lg); color: #fff; font: var(--pw-weight-bold) var(--pw-text-xl)/1.15 var(--pw-font-display); background: linear-gradient(135deg, var(--mood-a), var(--mood-b)); box-shadow: var(--pw-shadow-1); transition: transform var(--pw-duration-base) var(--pw-ease), box-shadow var(--pw-duration-base) var(--pw-ease); }
+.mood-tile::after { content: ''; position: absolute; top: -28px; right: -22px; width: 96px; height: 96px; border-radius: 50%; border: 18px solid rgba(255, 255, 255, .13); }
+.mood-tile:hover { transform: translateY(-3px); box-shadow: var(--pw-shadow-2); }
+.mood-1 { --mood-a: #a23b72; --mood-b: #5c1f4a; }
+.mood-2 { --mood-a: #4c5fb8; --mood-b: #2b2a63; }
+.mood-3 { --mood-a: #b1542b; --mood-b: #6d2440; }
+.mood-4 { --mood-a: #8a6a12; --mood-b: #59361a; }
+.mood-5 { --mood-a: #a3353f; --mood-b: #4c1b3f; }
+.mood-6 { --mood-a: #2f7563; --mood-b: #1c3b4a; }
+.mood-7 { --mood-a: #7446c4; --mood-b: #33205e; }
+.mood-8 { --mood-a: #2b6f96; --mood-b: #2a2a5e; }
+.home-view .home-hero.top-result { min-height: 220px; }
+.search-notice { align-items: center; }
+.search-notice span { flex: 1; }
+.search-skeleton { display: grid; gap: var(--pw-space-2); margin-top: var(--pw-space-5); }
+.search-skeleton span[aria-hidden] { height: 60px; border-radius: var(--pw-radius-md); background: linear-gradient(90deg, var(--pw-color-surface-1) 0%, var(--pw-color-surface-2) 50%, var(--pw-color-surface-1) 100%); background-size: 200% 100%; animation: pw-search-shimmer 1.4s linear infinite; }
+@keyframes pw-search-shimmer { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .search-skeleton span[aria-hidden] { animation: none; } .mood-tile { transition: none; } }
+@media (max-width: 760px) {
+  .mood-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mood-tile { min-height: 80px; font-size: var(--pw-text-lg); }
+}
