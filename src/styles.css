@@ -2342,3 +2342,18 @@ footer { color: var(--pw-color-text-3); padding-bottom: 22px; }
 @media (min-width: 761px) and (max-width: 1100px) {
   .mobile-player-overlay h2, .mobile-player-overlay > p:not(.embed-note) { align-self: center !important; }
 }
+
+/* Navigation: song counts, playlist covers and the signed-in account. */
+.sidebar .nav-link[data-count]::after { content: attr(data-count); margin-left: auto; padding-left: var(--pw-space-2); color: var(--pw-color-text-3); font-size: var(--pw-text-2xs); }
+.playlist-nav .nav-link { padding-block: var(--pw-space-2); }
+.playlist-nav .collection-cover { flex: 0 0 auto; width: 34px; border-radius: var(--pw-radius-xs); }
+.playlist-nav .collection-cover svg { width: 16px; height: 16px; }
+.sidebar-bottom.account-card { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--pw-space-3); padding: var(--pw-space-3); }
+.account-card > div { display: grid; min-width: 0; }
+.account-card strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.account-card .avatar { display: grid; }
+.sidebar .nav-link { white-space: nowrap; }
+.top-greeting strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@media (min-width: 761px) and (max-width: 1100px) {
+  .topbar .top-greeting { display: none; }
+}

@@ -23,7 +23,7 @@ import { createDiagnostics, createPointerDiagnostics, detectBrowser, installBrow
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
   SkipBack, SkipForward, Shuffle, Repeat, Volume2, VolumeX, ListMusic,
-  ListPlus, Music2, Headphones, X, Youtube, Disc3, Menu
+  ListPlus, Music2, X, Youtube, Disc3, Menu
 } from 'lucide-react';
 
 // Starter picks: shown only as clearly labelled starter content (never as personalised recommendations)
@@ -1485,6 +1485,7 @@ useEffect(() => {
   </div>;
 
   // Library, Liked Songs, Recently Played and playlists share one header and song list.
+  const accountInitial = (session?.user?.email?.[0] || 'P').toUpperCase();
   const createPlaylist = () => { const name = prompt('Name your playlist'); if (name?.trim()) setPlaylists(p => [...p, { id: crypto.randomUUID(), name: name.trim(), ids: [] }]); };
   const playlistItems = p => p?.ids.map(id => [...(p.tracks || []), ...demoTracks, ...liked, ...recent].find(t => t.id === id)).filter(Boolean) || [];
   const songCount = n => `${n} ${n === 1 ? 'song' : 'songs'}`;
@@ -1544,23 +1545,23 @@ if (!session) {
         </nav>
         <div className="side-label collection-label">YOUR COLLECTION</div>
         <nav>
-          <button className={`nav-link ${activeView === 'Liked Songs' ? 'active' : ''}`} aria-current={activeView === 'Liked Songs' ? 'page' : undefined} onClick={() => { setActiveView('Liked Songs'); setMobileNav(false); }}><Heart size={19}/>Liked Songs</button>
-          <button className={`nav-link ${activeView === 'Recently Played' ? 'active' : ''}`} aria-current={activeView === 'Recently Played' ? 'page' : undefined} onClick={() => { setActiveView('Recently Played'); setMobileNav(false); }}><Clock3 size={19}/>Recently Played</button>
+          <button className={`nav-link ${activeView === 'Liked Songs' ? 'active' : ''}`} aria-current={activeView === 'Liked Songs' ? 'page' : undefined} data-count={liked.length || undefined} onClick={() => { setActiveView('Liked Songs'); setMobileNav(false); }}><Heart size={19}/>Liked Songs</button>
+          <button className={`nav-link ${activeView === 'Recently Played' ? 'active' : ''}`} aria-current={activeView === 'Recently Played' ? 'page' : undefined} data-count={recent.length || undefined} onClick={() => { setActiveView('Recently Played'); setMobileNav(false); }}><Clock3 size={19}/>Recently Played</button>
         </nav>
         <div className="playlist-heading"><span>PLAYLISTS</span><button className="icon-button" aria-label="Create playlist" title="Create playlist" onClick={createPlaylist}><Plus size={18}/></button></div>
         <nav className="playlist-nav">
-          {playlists.map(p => <button className={`nav-link ${activeView === `playlist:${p.id}` ? 'active' : ''}`} aria-current={activeView === `playlist:${p.id}` ? 'page' : undefined} key={p.id} onClick={() => { setActiveView(`playlist:${p.id}`); setMobileNav(false); }}><ListMusic size={18}/>{p.name}</button>)}
+          {playlists.map(p => <button className={`nav-link ${activeView === `playlist:${p.id}` ? 'active' : ''}`} aria-current={activeView === `playlist:${p.id}` ? 'page' : undefined} key={p.id} data-count={playlistItems(p).length} onClick={() => { setActiveView(`playlist:${p.id}`); setMobileNav(false); }}>{Cover(playlistItems(p), ListMusic)}{p.name}</button>)}
         </nav>
-        <div className="sidebar-bottom"><div className="sound-orb"><Headphones size={22}/></div><strong>Your sound, your space.</strong><span>Find your next favorite.</span></div>{previewDiagnosticsEnabled && <button ref={reportProblemRef} type="button" className="nav-link" title="Saves a report file to send to whoever invited you">Report a problem (saves a file)</button>}
+        <div className="sidebar-bottom account-card"><span className="avatar" aria-hidden="true">{accountInitial}</span><div><strong>{session.user.email?.split('@')[0] || 'Signed in'}</strong><span>{playbackMode === 'personal' ? 'Personal playback' : 'Together Mode'}</span></div></div>{previewDiagnosticsEnabled && <button ref={reportProblemRef} type="button" className="nav-link" title="Saves a report file to send to whoever invited you">Report a problem (saves a file)</button>}
       </aside>
 
       <main className="main-area">
         <header className="topbar">
           <button className="icon-button mobile-menu" aria-label="Open navigation" aria-controls="pw-sidebar" aria-expanded={mobileNav} onClick={() => setMobileNav(true)}><Menu/></button>
-          <div className="top-greeting"><span>YOUR PERSONAL MUSIC SPACE</span><strong>Good vibes, on repeat.</strong></div>
+          <div className="top-greeting"><span>PURPLEWAVE</span><strong>{activeView.startsWith('playlist:') ? playlists.find(p => `playlist:${p.id}` === activeView)?.name : activeView}</strong></div>
           <form className="search-box" onSubmit={searchYouTube}><Search size={18}/><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search songs, artists, albums..." /><button type="submit" disabled={searching}>{searching ? '...' : 'Search'}</button></form>
           <span className="room-status" data-ready={roomReady ? 'true' : 'false'}>{playbackMode === 'personal' ? 'Personal playback' : roomStatus}</span>
-          <div className="avatar">PW</div>
+          <div className="avatar" title={session.user.email}>{accountInitial}</div>
           <button onClick={handleLogout} className="sign-out-button">Sign Out</button>
           <button className="sign-out-button" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(v => !v)}>Settings</button>
         </header>
