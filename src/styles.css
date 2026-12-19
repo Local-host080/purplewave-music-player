@@ -2357,3 +2357,10 @@ footer { color: var(--pw-color-text-3); padding-bottom: 22px; }
 @media (min-width: 761px) and (max-width: 1100px) {
   .topbar .top-greeting { display: none; }
 }
+
+/* Settings: each setting is its own card, two to a row where there is room. */
+.pw-settings-panel { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: var(--pw-space-3); }
+.pw-settings-panel > * { grid-column: 1 / -1; min-width: 0; }
+.pw-settings-panel > .pw-setting-row { grid-column: auto; margin: 0; padding: var(--pw-space-4); border: 1px solid var(--pw-color-border); border-radius: var(--pw-radius-lg); background: var(--pw-color-surface-2); }
+.together-status .together-pill { flex: 0 0 auto; padding: var(--pw-space-1) var(--pw-space-3); border: 1px solid var(--pw-color-border-strong); border-radius: var(--pw-radius-pill); color: var(--pw-color-text-2); font-size: var(--pw-text-xs); font-weight: var(--pw-weight-bold); }
+.together-status[data-ready="true"] .together-pill { border-color: var(--pw-color-border-accent); background: var(--pw-color-accent-soft); color: var(--pw-color-accent-text); }
