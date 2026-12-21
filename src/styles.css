@@ -2353,6 +2353,17 @@ footer { color: var(--pw-color-text-3); padding-bottom: 22px; }
 .account-card strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .account-card .avatar { display: grid; }
 .sidebar .nav-link { white-space: nowrap; }
+/* The playlist list takes the sidebar's free height (at least three rows) and scrolls only up and down;
+   on short screens the whole sidebar scrolls instead of squeezing the list to a sliver. */
+.sidebar { overflow-y: auto; overflow-x: hidden; }
+.sidebar > * { flex-shrink: 0; }
+.sidebar > .playlist-nav { flex: 1 1 auto; min-height: 132px; overflow-x: hidden; overflow-y: auto; align-content: start; margin-bottom: var(--pw-space-3); }
+.playlist-nav .nav-link:hover { transform: none; }
+.playlist-nav .playlist-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.playlist-shared { flex: 0 0 auto; color: var(--pw-color-accent-text); }
+.collection-actions { display: flex; flex-wrap: wrap; gap: var(--pw-space-3); }
+.secondary-button { min-height: 46px; display: flex; align-items: center; gap: 9px; padding: 0 17px; border: 1px solid rgba(188,151,255,.32); border-radius: var(--pw-radius-md); background: rgba(163,119,255,.1); color: var(--pw-color-accent-text); font-size: var(--pw-text-sm); font-weight: 700; }
+.secondary-button:hover { background: rgba(163,119,255,.18); }
 .top-greeting strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 @media (min-width: 761px) and (max-width: 1100px) {
   .topbar .top-greeting { display: none; }
