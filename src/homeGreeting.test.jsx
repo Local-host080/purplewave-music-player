@@ -246,6 +246,54 @@ describe('the Together greeting', () => {
     expect(app.heading()).toMatch(/, Ravi & your partner$/);
   });
 
+  it('treats a timed-out or closed channel and a partner with no presence left as disconnected', async () => {
+    env.room = room;
+    const app = await open(user(OWNER, 'Asha'));
+    const ch = app.presence();
+    for (const status of ['TIMED_OUT', 'CLOSED']) {
+      await act(async () => { ch.statusCb('SUBSCRIBED'); });
+      await presence(ch, { [PARTNER]: [{}] });
+      expect(app.heading()).toContain(' & ');
+      await act(async () => { ch.statusCb(status); });
+      expect(app.heading()).toMatch(/, Asha$/);
+    }
+    // A stale key with no metas left (the partner's last tab went away) is not a connected partner.
+    await act(async () => { ch.statusCb('SUBSCRIBED'); });
+    await presence(ch, { [PARTNER]: [] });
+    expect(app.heading()).toMatch(/, Asha$/);
+  });
+
+  it('ignores late events from a channel it has already left', async () => {
+    env.room = room;
+    const app = await open(user(OWNER, 'Asha'));
+    const old = app.presence();
+    await act(async () => { old.statusCb('SUBSCRIBED'); });
+    fireEvent.click(app.button('Settings'));
+    await act(async () => { fireEvent.click(app.button('Personal')); });
+    await settle();
+    expect(old.removed).toBe(true);
+    old.state = { [PARTNER]: [{}] };
+    await act(async () => { old.handlers.sync(); old.statusCb('SUBSCRIBED'); });
+    expect(app.heading()).toMatch(/, Asha$/);
+    expect(old.tracked).toEqual([{ name: 'Asha' }]);
+  });
+
+  it('sends the current name after a reconnect, not the one from when the channel opened', async () => {
+    env.room = { ...room, id: 'purplewave-testers' };
+    const app = await open(user(TESTER, 'Ravi'));
+    const ch = app.presence();
+    await act(async () => { ch.statusCb('SUBSCRIBED'); });
+    fireEvent.click(app.button('Settings'));
+    const input = app.c.querySelector('#pw-display-name');
+    fireEvent.change(input, { target: { value: 'Ravi K' } });
+    await act(async () => { fireEvent.submit(input.closest('form')); });
+    expect(ch.tracked.at(-1)).toEqual({ name: 'Ravi K' });
+    await act(async () => { ch.statusCb('CHANNEL_ERROR'); });
+    await act(async () => { ch.statusCb('SUBSCRIBED'); });
+    expect(ch.tracked.at(-1)).toEqual({ name: 'Ravi K' });
+    expect(app.presence()).toBe(ch); // a name change keeps the same channel
+  });
+
   it('is cleared when the account changes, before anything is reported for the new one', async () => {
     env.room = room;
     const app = await open(user(OWNER, 'Asha'));
