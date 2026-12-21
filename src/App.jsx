@@ -56,8 +56,14 @@ const parseDuration = value => {
   return minutes * 60 + seconds;
 };
 
+// The recovery snapshot (current song, queue, played list, page) is saved per account, and only the
+// signed-in account's snapshot is ever read. Signed out, nothing is restored.
 const APP_SNAPSHOT_KEY = 'purplewave-session-recovery-v1';
-const readAppSnapshot = () => readStore(APP_SNAPSHOT_KEY, {});
+const snapshotKey = userId => `${APP_SNAPSHOT_KEY}:${userId}`;
+const readAppSnapshot = userId => userId ? readStore(snapshotKey(userId), {}) : {};
+// Device-wide stores from before per-account isolation. Their owner is unknown, so they are dropped
+// unread: the un-keyed snapshot, the old Recently Played list and the old liked songs.
+const LEGACY_DEVICE_KEYS = [APP_SNAPSHOT_KEY, 'pw-recent', 'pw-liked'];
 // Whether the YouTube player has begun the loaded video (a seekTo is only safe from then on).
 const hasVideoStarted = player => {
   const states = window.YT?.PlayerState || {};
@@ -65,10 +71,8 @@ const hasVideoStarted = player => {
 };
 // Saves before queue version 2 kept the whole demo library as the "queue"; only manual entries count now.
 const QUEUE_VERSION = 2;
-const readSaved = (field, fallback) => {
-  const snapshot = readAppSnapshot();
-  return snapshot.queueVersion === QUEUE_VERSION && snapshot[field] ? snapshot[field] : fallback;
-};
+const readSaved = (snapshot, field, fallback) =>
+  snapshot.queueVersion === QUEUE_VERSION && snapshot[field] ? snapshot[field] : fallback;
 const AUTO_SKIP_ERRORS = new Set([5, 100, 101, 150]);
 const STARTER_IDS = demoTracks.map(t => t.id);
 
@@ -78,25 +82,25 @@ function App() {
 const [loginEmail, setLoginEmail] = useState('');
 const [loginPassword, setLoginPassword] = useState('');
 const [loginError, setLoginError] = useState('');
-  const [current, setCurrent] = useState(() => readAppSnapshot().current || demoTracks[0]);
-  const [playing, setPlaying] = useState(() => Boolean(readAppSnapshot().playing));
+  // Personal state starts neutral; the signed-in account's own snapshot is restored once its ID is known.
+  const [current, setCurrent] = useState(demoTracks[0]);
+  const [playing, setPlaying] = useState(false);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState([]);
   const [searching, setSearching] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [searchedTerm, setSearchedTerm] = useState('');
   const [error, setError] = useState('');
-  const [liked, setLiked] = useState(() => readStore('pw-liked', []));
-  const [recent, setRecent] = useState(() => readStore('pw-recent', []));
+  const [liked, setLiked] = useState([]); // from pw_favorites once signed in
   // Playlists come from Supabase once signed in; shared ones belong to the Together room.
   const [playlists, setPlaylists] = useState([]);
-  const [activeView, setActiveViewState] = useState(() => readAppSnapshot().activeView || 'Home');
+  const [activeView, setActiveViewState] = useState('Home');
   const [queueOpen, setQueueOpen] = useState(false);
   // queue: songs the user added (played first). played: this session's songs in order, for Previous.
   // playContext: the list the current song was picked from, one source of recommendations.
-  const [queue, setQueue] = useState(() => readSaved('queue', []));
-  const [played, setPlayed] = useState(() => readSaved('played', { list: [], pos: -1 }));
-  const [playContext, setPlayContext] = useState(() => readSaved('playContext', []));
+  const [queue, setQueue] = useState([]);
+  const [played, setPlayed] = useState({ list: [], pos: -1 });
+  const [playContext, setPlayContext] = useState([]);
   const [accountHistory, setAccountHistory] = useState([]); // this account's pw_listening_history, newest first
   const [seedRecs, setSeedRecs] = useState({ forArtist: '', tracks: [] });
   const [homeSearched, setHomeSearched] = useState({});
@@ -124,8 +128,8 @@ const [loginError, setLoginError] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Going to any page (even the one already open) closes Settings, so the page is what you see.
   const setActiveView = view => { setSettingsOpen(false); setActiveViewState(view); };
-  const [playbackPosition, setPlaybackPosition] = useState(() => Math.max(0, Number(readAppSnapshot().position) || 0));
-  const [currentTime, setCurrentTime] = useState(() => Math.max(0, Number(readAppSnapshot().position) || 0));
+  const [playbackPosition, setPlaybackPosition] = useState(0);
+  const [currentTime, setCurrentTime] = useState(0);
   const [trackDuration, setTrackDuration] = useState(0);
   const [playerReady, setPlayerReady] = useState(false);
   const [videoDisplayMode, setVideoDisplayMode] = useState('compact');
@@ -173,7 +177,7 @@ const [loginError, setLoginError] = useState('');
   // Keep the latest requested track/play intent available to asynchronous YouTube events.
   // A delayed PAUSED event from the previous video must not cancel a new track load.
   const activeVideoIdRef = useRef(current?.id || null);
-  const playbackIntentRef = useRef(Boolean(readAppSnapshot().playing));
+  const playbackIntentRef = useRef(false);
   const recoveryStateRef = useRef({});
   const lastRoomCommandSeqRef = useRef(-1);
   const roomControllerIdRef = useRef(null);
@@ -347,6 +351,8 @@ useEffect(() => {
 
     if (row.current_video_id) {
       activeVideoIdRef.current = row.current_video_id;
+      // A song the partner chose is not this account's own listening (an echo of our own pick keeps it).
+      if (localPickRef.current !== row.current_video_id) localPickRef.current = null;
       const knownTrack = [...demoTracks, ...results, ...knownTracksRef.current].find(
         (track) => track.id === row.current_video_id
       );
@@ -969,28 +975,78 @@ useEffect(() => {
 
   checkSupabase();
 }, []);
-  useEffect(() => localStorage.setItem('pw-recent', JSON.stringify(recent)), [recent]);
 
-  // Keep the latest state in a ref so the recovery timer itself stays alive.
+  // Account isolation. Whenever the signed-in account changes (sign-in, sign-out, a different account),
+  // every piece of personal state is replaced before the browser paints: with the new account's own
+  // recovery snapshot, or with neutral defaults. Supabase-backed lists start empty until that account's
+  // rows load, so nothing from the previous account shows, even for one frame.
+  const userId = session?.user?.id || null;
+  const [accountId, setAccountId] = useState(null); // whose personal state is in memory
+  const accountRef = useRef(null);
+  // The song this device chose (a tap, Next, a confirmed video). Only such songs go into this account's
+  // listening history: songs pushed by the Together room or restored after a reload are not counted.
+  const localPickRef = useRef(null);
+  const lastRecordedRef = useRef(null);
+  // Saves the in-memory personal state under the account that owns it (never while signed out).
+  function saveRecoverySnapshot() {
+    const state = recoveryStateRef.current;
+    if (!state.accountId) return;
+    try {
+      const livePosition = Number(youtubePlayerRef.current?.getCurrentTime?.());
+      const fallbackPosition = state.currentTime || state.playbackPosition || 0;
+      const position = Number.isFinite(livePosition) && livePosition >= 0 ? livePosition : fallbackPosition;
+      localStorage.setItem(snapshotKey(state.accountId), JSON.stringify({
+        current: state.current, playing: state.playing, activeView: state.activeView,
+        queue: state.queue, played: state.played, playContext: state.playContext.slice(0, 30), queueVersion: QUEUE_VERSION, position, savedAt: Date.now()
+      }));
+    } catch (error) { console.warn('Could not save PurpleWave recovery state:', error); }
+  }
+  useLayoutEffect(() => {
+    // Keep the previous account's latest state for its own next sign-in, before it is cleared here.
+    if (recoveryStateRef.current.accountId && recoveryStateRef.current.accountId !== userId) saveRecoverySnapshot();
+    try { LEGACY_DEVICE_KEYS.forEach(key => localStorage.removeItem(key)); } catch {}
+    const snapshot = readAppSnapshot(userId);
+    const position = Math.max(0, Number(snapshot.position) || 0);
+    const restored = snapshot.current || demoTracks[0];
+    accountRef.current = userId;
+    setAccountId(userId);
+    setCurrent(restored);
+    setPlaying(Boolean(snapshot.playing));
+    setActiveViewState(snapshot.activeView || 'Home');
+    setQueue(readSaved(snapshot, 'queue', []));
+    setPlayed(readSaved(snapshot, 'played', { list: [], pos: -1 }));
+    setPlayContext(readSaved(snapshot, 'playContext', []));
+    setPlaybackPosition(position);
+    setCurrentTime(position);
+    setLiked([]);
+    setAccountHistory([]);
+    setPreferencesReady(false);
+    setPlaylists([]);
+    setHomeSearched({});
+    setSeedRecs({ forArtist: '', tracks: [] });
+    setQuery(''); setResults([]); setHasSearched(false); setSearchedTerm(''); setError('');
+    setQueueOpen(false); setPlaylistTrack(null); setSettingsOpen(false);
+    activeVideoIdRef.current = restored.id;
+    playbackIntentRef.current = Boolean(snapshot.playing);
+    // The restored song was already counted when it was first played.
+    lastRecordedRef.current = snapshot.current?.id || null;
+    localPickRef.current = null;
+    // Room bookkeeping belongs to the previous account's room.
+    lastRoomCommandSeqRef.current = -1;
+    roomControllerIdRef.current = null;
+    roomPlaybackCommandRef.current = null;
+  }, [userId]);
+
+  // Keep the latest state in a ref so the recovery timer itself stays alive. accountId is the owner of
+  // this state, set in the same render as the state, so it is never saved under another account.
   useEffect(() => {
-    recoveryStateRef.current = { current, playing, activeView, queue, played, playContext, currentTime, playbackPosition };
+    recoveryStateRef.current = { accountId, current, playing, activeView, queue, played, playContext, currentTime, playbackPosition };
   });
 
   // Keep a small recovery snapshot so Android tab discard/reload does not
   // send the user back to the default screen or forget the selected track.
   useEffect(() => {
-    const saveSnapshot = () => {
-      const state = recoveryStateRef.current;
-      const livePosition = Number(youtubePlayerRef.current?.getCurrentTime?.());
-      const fallbackPosition = state.currentTime || state.playbackPosition || 0;
-      const position = Number.isFinite(livePosition) && livePosition >= 0 ? livePosition : fallbackPosition;
-      try {
-        localStorage.setItem(APP_SNAPSHOT_KEY, JSON.stringify({
-          current: state.current, playing: state.playing, activeView: state.activeView,
-          queue: state.queue, played: state.played, playContext: state.playContext.slice(0, 30), queueVersion: QUEUE_VERSION, position, savedAt: Date.now()
-        }));
-      } catch (error) { console.warn('Could not save PurpleWave recovery state:', error); }
-    };
+    const saveSnapshot = saveRecoverySnapshot;
     const onVisibilityChange = () => { if (document.visibilityState === 'hidden') saveSnapshot(); };
     window.addEventListener('pagehide', saveSnapshot);
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -1022,24 +1078,21 @@ useEffect(() => {
   // A short screen is left scrolled down to the Sign in button; open the app at the top.
   useEffect(() => { if (session?.user?.id) window.scrollTo?.(0, 0); }, [session?.user?.id]);
 
+  // Record a song once it is actually playing, not the song merely showing when the app opens, and only
+  // when this device chose it.
   useEffect(() => {
-    if (!current) return;
-    setRecent(prev => [current, ...prev.filter(t => t.id !== current.id)].slice(0, 20));
-  }, [current?.id]);
-
-  // Record a song once it is actually playing, not the song merely showing when the app opens.
-  const lastRecordedRef = useRef(readAppSnapshot().current?.id || null);
-  useEffect(() => {
-    if (!session?.user?.id || !current?.id || !preferencesReady || !playing || lastRecordedRef.current === current.id) return;
+    if (!session?.user?.id || accountId !== session.user.id || !current?.id || !preferencesReady || !playing) return;
+    if (lastRecordedRef.current === current.id || localPickRef.current !== current.id) return;
     lastRecordedRef.current = current.id;
     const track = current;
-    supabase.from('pw_listening_history').insert({ user_id: session.user.id, video_id: track.id, title: track.title, artist: track.artist || '', thumbnail: track.thumbnail || thumb(track.id) })
+    const owner = session.user.id;
+    supabase.from('pw_listening_history').insert({ user_id: owner, video_id: track.id, title: track.title, artist: track.artist || '', thumbnail: track.thumbnail || thumb(track.id) })
       .then(({ error }) => {
         if (error) { console.error('Could not save listening history:', error.message); return; }
         // Recommendations follow new listening straight away, without reloading the history.
-        setAccountHistory(prev => [{ ...track, playedAt: new Date().toISOString() }, ...prev].slice(0, 300));
+        if (accountRef.current === owner) setAccountHistory(prev => [{ ...track, playedAt: new Date().toISOString() }, ...prev].slice(0, 300));
       });
-  }, [current?.id, session?.user?.id, preferencesReady, playing]);
+  }, [current?.id, session?.user?.id, accountId, preferencesReady, playing]);
 
   useEffect(() => {
     if (!toast) return;
@@ -1047,6 +1100,8 @@ useEffect(() => {
     return () => clearTimeout(timer);
   }, [toast]);
 
+  // Recently Played, in the Library and on Home alike: this account's own listening history.
+  const recent = useMemo(() => uniqueTracks(accountHistory.filter(row => !isPlaceholder(row))).slice(0, 20), [accountHistory]);
   const visibleTracks = useMemo(() => {
     if (activeView === 'Liked Songs') return liked;
     if (activeView === 'Recently Played') return recent;
@@ -1124,6 +1179,7 @@ useEffect(() => {
       return;
     }
     activeVideoIdRef.current = track.id;
+    localPickRef.current = track.id;
     playbackIntentRef.current = true;
     setPlaybackPosition(startSeconds);
     setCurrent(track);
