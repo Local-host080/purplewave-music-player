@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { toPlaylist, migrateLocalPlaylists } from './playlists.js';
+import { toPlaylist, migrateLocalPlaylists, renamePlaylist, removePlaylistTrack } from './playlists.js';
 
 // A tiny stand-in for the Supabase query builder: records inserts/upserts and hands back ids.
 function fakeSupabase({ failOn } = {}) {
@@ -60,5 +60,31 @@ describe('migrateLocalPlaylists', () => {
     const { client, calls } = fakeSupabase();
     assert.equal(await migrateLocalPlaylists(client, 'u1', memoryStorage()), false);
     assert.deepEqual(calls, []);
+  });
+});
+
+describe('editing a playlist', () => {
+  // Records the table, the operation and the filters of one query.
+  function recorder() {
+    const seen = [];
+    const client = { from: table => {
+      const q = { table, filters: [] };
+      seen.push(q);
+      const chain = { eq: (k, v) => { q.filters.push([k, v]); return chain; }, then: r => r({ error: null }) };
+      return { update: values => { q.op = 'update'; q.values = values; return chain; }, delete: () => { q.op = 'delete'; return chain; } };
+    } };
+    return { seen, client };
+  }
+
+  it('renames only the chosen playlist', async () => {
+    const { seen, client } = recorder();
+    await renamePlaylist(client, 7, 'Late night');
+    assert.deepEqual(seen, [{ table: 'pw_personal_playlists', op: 'update', values: { name: 'Late night' }, filters: [['id', 7]] }]);
+  });
+
+  it('removes one song from one playlist', async () => {
+    const { seen, client } = recorder();
+    await removePlaylistTrack(client, 7, 'v1');
+    assert.deepEqual(seen, [{ table: 'pw_personal_playlist_tracks', op: 'delete', filters: [['playlist_id', 7], ['video_id', 'v1']] }]);
   });
 });

@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
 import { isAllowedRoomUser, getRoomIdForUser } from './roomAuthorization.js';
-import { loadPlaylists, createPlaylist as insertPlaylist, addPlaylistTrack, setPlaylistRoom, migrateLocalPlaylists } from './playlists.js';
+import { loadPlaylists, createPlaylist as insertPlaylist, addPlaylistTrack, removePlaylistTrack, renamePlaylist, setPlaylistRoom, migrateLocalPlaylists } from './playlists.js';
 import { resolveYoutubePlaybackEvent, getPlaybackDisplayState, AUTOPLAY_CONFIRM_MS } from './youtubePlaybackEvents.js';
 import { recordPendingLoad, requestTrackedPlayerVideo, settlePendingLoad, classifyPlayerSample, readSampleVideoId } from './youtubeIframeSelection.js';
 import { choosePromptPlacement } from './iframePromptPlacement.js';
@@ -24,7 +24,7 @@ import { createDiagnostics, createPointerDiagnostics, detectBrowser, installBrow
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
   SkipBack, SkipForward, Shuffle, Repeat, Volume2, VolumeX, ListMusic,
-  ListPlus, Music2, X, Youtube, Disc3, Menu, Users
+  ListPlus, Music2, X, Youtube, Disc3, Menu, Users, Pencil, Minus
 } from 'lucide-react';
 
 // Starter picks: shown only as clearly labelled starter content (never as personalised recommendations)
@@ -1372,6 +1372,21 @@ useEffect(() => {
       : { ...p, ids: [...p.ids, track.id], tracks: [...(p.tracks || []), track] }));
     setToast('Added to playlist');
   }
+  async function removeFromPlaylist(playlist, track) {
+    const { error } = await removePlaylistTrack(supabase, playlist.id, track.id);
+    if (error) { console.error('Could not remove from playlist:', error.message); setToast('Could not remove from playlist'); return; }
+    setPlaylists(prev => prev.map(p => p.id !== playlist.id ? p
+      : { ...p, ids: p.ids.filter(id => id !== track.id), tracks: (p.tracks || []).filter(t => t.id !== track.id) }));
+    setToast('Removed from playlist');
+  }
+  async function renamePlaylistTo(playlist) {
+    const name = prompt('Rename playlist', playlist.name)?.trim();
+    if (!name || name === playlist.name) return;
+    const { error } = await renamePlaylist(supabase, playlist.id, name);
+    if (error) { console.error('Could not rename playlist:', error.message); setToast('Could not rename playlist'); return; }
+    setPlaylists(prev => prev.map(p => p.id === playlist.id ? { ...p, name } : p));
+    setToast('Playlist renamed');
+  }
   async function togglePlaylistSharing(playlist) {
     const roomId = playlist.roomId ? null : ROOM_ID;
     const { error } = await setPlaylistRoom(supabase, playlist.id, roomId);
@@ -1416,7 +1431,8 @@ useEffect(() => {
 
   // Called as a plain function, not as <TrackRow/>: a component defined inside App is a new type on
   // every render, so React rebuilt every row each clock tick and taps landing mid-rebuild were lost.
-  const TrackRow = ({ track, index, context }) => (
+  // Inside a playlist the last button removes the song from it instead of adding to a playlist.
+  const TrackRow = ({ track, index, context, playlist }) => (
     <div className={`track-row ${current?.id === track.id ? 'selected' : ''}`} key={track.id}>
       <div className="track-index" aria-hidden="true" onClick={() => playTrack(track, 0, { context })}>{current?.id === track.id && playbackDisplay.showPause ? <span className="playing-bars">▮▮</span> : index + 1}</div>
       <button className="track-art" aria-label={`Play ${track.title}`} onClick={() => playTrack(track, 0, { context })}><img src={track.thumbnail || thumb(track.id)} alt="" /></button>
@@ -1426,7 +1442,9 @@ useEffect(() => {
       <span className="track-duration">{track.duration}</span>
       <button className={`icon-button like-button ${liked.some(t => t.id === track.id) ? 'liked' : ''}`} aria-label="Like song" onClick={() => toggleLike(track)}><Heart size={17} fill={liked.some(t => t.id === track.id) ? 'currentColor' : 'none'} /></button>
       <button className="icon-button" aria-label="Add to queue" title="Add to queue" onClick={() => addToQueue(track)}><ListPlus size={18} /></button>
-      <button className="icon-button" aria-label="Add to playlist" title="Add to playlist" onClick={() => setPlaylistTrack(track)}><Plus size={18} /></button>
+      {playlist
+        ? <button className="icon-button" aria-label={`Remove ${track.title} from playlist`} title="Remove from playlist" onClick={() => removeFromPlaylist(playlist, track)}><Minus size={18} /></button>
+        : <button className="icon-button" aria-label="Add to playlist" title="Add to playlist" onClick={() => setPlaylistTrack(track)}><Plus size={18} /></button>}
     </div>
   );
   const goToSearch = () => { setActiveView('Search'); setMobileNav(false); document.querySelector('.search-box input')?.focus(); };
@@ -1539,12 +1557,13 @@ useEffect(() => {
       <header className="collection-header">{Cover(items, Icon)}<div><span className="eyebrow">{playlist ? (playlistLabel(playlist)?.toUpperCase() || 'PLAYLIST') : 'YOUR MUSIC'}</span><h1>{title}</h1><p>{songCount(items.length)}</p>
         <div className="collection-actions">
           {items.length > 0 && <button type="button" className="primary-button" onClick={() => playTrack(items[0], 0, { context: items })}><Play size={17} fill="currentColor"/> Play all</button>}
+          {playlist && <button type="button" className="secondary-button" onClick={() => renamePlaylistTo(playlist)}><Pencil size={17}/> Rename</button>}
           {playlist && ROOM_ID && playlist.ownerId === session?.user?.id && <button type="button" className="secondary-button" onClick={() => togglePlaylistSharing(playlist)}><Users size={17}/> {playlist.roomId ? 'Stop sharing' : 'Share with partner'}</button>}
         </div></div></header>
       {isLibrary && <section className="section-block">{Heading('COLLECTIONS', 'Your playlists', <button type="button" className="text-button" onClick={createPlaylist}>New playlist</button>)}
         <div className="collection-grid">{collections.map(([view, name, tracks, CardIcon]) => <button type="button" className="collection-card" key={view} onClick={() => setActiveView(view)}>{Cover(tracks, CardIcon)}<strong>{name}</strong><span>{songCount(tracks.length)}</span></button>)}</div></section>}
       <section className="section-block">{isLibrary && Heading('LIKED AND RECENTLY PLAYED', 'Your songs')}
-        {items.length ? <div className="track-list">{items.map((t, i) => TrackRow({ track: t, index: i, context: items }))}</div>
+        {items.length ? <div className="track-list">{items.map((t, i) => TrackRow({ track: t, index: i, context: items, playlist }))}</div>
           : playlist ? EmptyState(ListMusic, 'This playlist is ready for a soundtrack.', 'Use the add-to-playlist button on any song.')
           : EmptyState(Music2, 'Nothing here just yet.', 'Play a song or save one to build your collection.')}
       </section>
