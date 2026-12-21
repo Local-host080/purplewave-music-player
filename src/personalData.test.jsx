@@ -132,6 +132,19 @@ describe('personal data for an account that is not a room member', () => {
     await waitFor(() => expect(app.text()).toContain('Personal playback'));
   });
 
+  it('closes Settings when going to a page from the sidebar, even the one already open', async () => {
+    const app = await signIn(NON_ROOM_USER);
+    const settingsShown = () => app.container.querySelector('.pw-settings-panel') !== null;
+    fireEvent.click(app.button('Settings'));
+    expect(settingsShown()).toBe(true);
+    fireEvent.click(app.button('Home'));
+    expect(settingsShown()).toBe(false);
+    fireEvent.click(app.button('Settings'));
+    fireEvent.click(app.button('Liked Songs'));
+    expect(settingsShown()).toBe(false);
+    expect(app.container.querySelector('.collection-header h1')?.textContent).toBe('Liked Songs');
+  });
+
   it('saves listening history and personal playback for its own account', async () => {
     const app = await signIn(NON_ROOM_USER);
     await waitFor(() => expect(app.text()).toContain('Personal playback'));
