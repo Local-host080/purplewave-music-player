@@ -1621,6 +1621,7 @@ if (!session) {
         <div className="playlist-heading"><span>PLAYLISTS</span><button className="icon-button" aria-label="Create playlist" title="Create playlist" onClick={createPlaylist}><Plus size={18}/></button></div>
         <nav className="playlist-nav">
           {playlists.map(p => <button className={`nav-link ${activeView === `playlist:${p.id}` ? 'active' : ''}`} aria-current={activeView === `playlist:${p.id}` ? 'page' : undefined} key={p.id} data-count={playlistItems(p).length} title={p.name} onClick={() => { setActiveView(`playlist:${p.id}`); setMobileNav(false); }}>{Cover(playlistItems(p), ListMusic)}<span className="playlist-name">{p.name}</span>{p.roomId && <Users size={14} className="playlist-shared" aria-label={playlistLabel(p)}/>}</button>)}
+          {playlists.length === 0 && <p className="playlist-empty">No playlists yet. Tap + to make one.</p>}
         </nav>
         <div className="sidebar-bottom account-card"><span className="avatar" aria-hidden="true">{accountInitial}</span><div><strong>{session.user.email?.split('@')[0] || 'Signed in'}</strong><span>{playbackMode === 'personal' ? 'Personal playback' : 'Together Mode'}</span></div></div>{previewDiagnosticsEnabled && <button ref={reportProblemRef} type="button" className="nav-link" title="Saves a report file to send to whoever invited you">Report a problem (saves a file)</button>}
       </aside>

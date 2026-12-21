@@ -2353,11 +2353,12 @@ footer { color: var(--pw-color-text-3); padding-bottom: 22px; }
 .account-card strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .account-card .avatar { display: grid; }
 .sidebar .nav-link { white-space: nowrap; }
-/* The playlist list takes the sidebar's free height (at least three rows) and scrolls only up and down;
-   on short screens the whole sidebar scrolls instead of squeezing the list to a sliver. */
+/* The playlist list is as tall as its playlists, never squeezed; when there are many, the whole
+   sidebar scrolls (up and down only). */
 .sidebar { overflow-y: auto; overflow-x: hidden; }
 .sidebar > * { flex-shrink: 0; }
-.sidebar > .playlist-nav { flex: 1 1 auto; min-height: 132px; overflow-x: hidden; overflow-y: auto; align-content: start; margin-bottom: var(--pw-space-3); }
+.sidebar > .playlist-nav { margin-bottom: var(--pw-space-3); }
+.playlist-empty { margin: 0 10px; color: var(--pw-color-text-3); font-size: var(--pw-text-xs); line-height: 1.5; }
 .playlist-nav .nav-link:hover { transform: none; }
 .playlist-nav .playlist-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .playlist-shared { flex: 0 0 auto; color: var(--pw-color-accent-text); }
