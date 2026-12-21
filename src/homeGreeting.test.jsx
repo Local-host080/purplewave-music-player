@@ -133,6 +133,23 @@ describe('the personal greeting', () => {
   });
 });
 
+describe('the sidebar account card', () => {
+  it('shows the saved name, never the email, and follows a name change', async () => {
+    const card = c => c.querySelector('.account-card strong').textContent;
+    const app = await open(user(OUTSIDER, undefined, 'asha.r@example.com'));
+    expect(card(app.c)).toBe('Signed in');
+    expect(app.c.querySelector('.account-card').textContent).not.toMatch(/asha\.r/);
+    fireEvent.click(app.button('Settings'));
+    const input = app.c.querySelector('#pw-display-name');
+    fireEvent.change(input, { target: { value: 'Asha' } });
+    await act(async () => { fireEvent.submit(input.closest('form')); });
+    expect(card(app.c)).toBe('Asha');
+    expect(app.c.querySelector('.account-card .avatar').textContent).toBe('A');
+    await switchAccount(user(TESTER, 'Ravi'));
+    expect(card(app.c)).toBe('Ravi');
+  });
+});
+
 describe('the quote', () => {
   it('is one of the quotes and stays the same through ordinary re-renders', async () => {
     const app = await open(user(OUTSIDER, 'Asha'));

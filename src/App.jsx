@@ -1650,7 +1650,7 @@ useEffect(() => {
   </div>;
 
   // Library, Liked Songs, Recently Played and playlists share one header and song list.
-  const accountInitial = (session?.user?.email?.[0] || 'P').toUpperCase();
+  const accountInitial = (myDisplayName?.[0] || session?.user?.email?.[0] || 'P').toUpperCase();
   const createPlaylist = async () => {
     const name = prompt('Name your playlist')?.trim();
     if (!name || !session?.user?.id) return null;
@@ -1731,7 +1731,7 @@ if (!session) {
           {playlists.map(p => <button className={`nav-link ${activeView === `playlist:${p.id}` ? 'active' : ''}`} aria-current={activeView === `playlist:${p.id}` ? 'page' : undefined} key={p.id} data-count={playlistItems(p).length} title={p.name} onClick={() => { setActiveView(`playlist:${p.id}`); setMobileNav(false); }}>{Cover(playlistItems(p), ListMusic)}<span className="playlist-name">{p.name}</span>{p.roomId && <Users size={14} className="playlist-shared" aria-label={playlistLabel(p)}/>}</button>)}
           {playlists.length === 0 && <p className="playlist-empty">No playlists yet. Tap + to make one.</p>}
         </nav>
-        <div className="sidebar-bottom account-card"><span className="avatar" aria-hidden="true">{accountInitial}</span><div><strong>{session.user.email?.split('@')[0] || 'Signed in'}</strong><span>{playbackMode === 'personal' ? 'Personal playback' : 'Together Mode'}</span></div></div>{previewDiagnosticsEnabled && <button ref={reportProblemRef} type="button" className="nav-link" title="Saves a report file to send to whoever invited you">Report a problem (saves a file)</button>}
+        <div className="sidebar-bottom account-card"><span className="avatar" aria-hidden="true">{accountInitial}</span><div><strong>{myDisplayName || 'Signed in'}</strong><span>{playbackMode === 'personal' ? 'Personal playback' : 'Together Mode'}</span></div></div>{previewDiagnosticsEnabled && <button ref={reportProblemRef} type="button" className="nav-link" title="Saves a report file to send to whoever invited you">Report a problem (saves a file)</button>}
       </aside>
 
       <main className="main-area">
