@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
 import { isAllowedRoomUser, getRoomIdForUser } from './roomAuthorization.js';
+import { loadPlaylists, createPlaylist as insertPlaylist, addPlaylistTrack, setPlaylistRoom, migrateLocalPlaylists } from './playlists.js';
 import { resolveYoutubePlaybackEvent, getPlaybackDisplayState, AUTOPLAY_CONFIRM_MS } from './youtubePlaybackEvents.js';
 import { recordPendingLoad, requestTrackedPlayerVideo, settlePendingLoad, classifyPlayerSample, readSampleVideoId } from './youtubeIframeSelection.js';
 import { choosePromptPlacement } from './iframePromptPlacement.js';
@@ -23,7 +24,7 @@ import { createDiagnostics, createPointerDiagnostics, detectBrowser, installBrow
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
   SkipBack, SkipForward, Shuffle, Repeat, Volume2, VolumeX, ListMusic,
-  ListPlus, Music2, X, Youtube, Disc3, Menu
+  ListPlus, Music2, X, Youtube, Disc3, Menu, Users
 } from 'lucide-react';
 
 // Starter picks: shown only as clearly labelled starter content (never as personalised recommendations)
@@ -87,7 +88,8 @@ const [loginError, setLoginError] = useState('');
   const [error, setError] = useState('');
   const [liked, setLiked] = useState(() => readStore('pw-liked', []));
   const [recent, setRecent] = useState(() => readStore('pw-recent', []));
-  const [playlists, setPlaylists] = useState(() => readStore('pw-playlists', [{ id: 'mix', name: 'My Playlist', ids: [] }]));
+  // Playlists come from Supabase once signed in; shared ones belong to the Together room.
+  const [playlists, setPlaylists] = useState([]);
   const [activeView, setActiveView] = useState(() => readAppSnapshot().activeView || 'Home');
   const [queueOpen, setQueueOpen] = useState(false);
   // queue: songs the user added (played first). played: this session's songs in order, for Previous.
@@ -845,6 +847,26 @@ useEffect(() => {
   return () => { cancelled = true; };
 }, [session?.user?.id]);
 
+// Load this account's playlists and the ones shared with its Together room, copying any older
+// browser-only playlists in first. Reload when the tab regains focus so a partner's changes show up.
+useEffect(() => {
+  const userId = session?.user?.id;
+  setPlaylists([]);
+  if (!userId) return;
+  let cancelled = false;
+  const refresh = async () => {
+    const { data, error } = await loadPlaylists(supabase);
+    if (cancelled) return;
+    if (error) console.error('Could not load playlists:', error.message);
+    else setPlaylists(data);
+  };
+  migrateLocalPlaylists(supabase, userId).catch(() => false).then(refresh);
+  const onFocus = () => { if (document.visibilityState !== 'hidden') refresh(); };
+  window.addEventListener('focus', onFocus);
+  document.addEventListener('visibilitychange', onFocus);
+  return () => { cancelled = true; window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onFocus); };
+}, [session?.user?.id]);
+
 async function savePreferences(next = {}) {
   if (!session?.user?.id) return;
   const values = {
@@ -946,7 +968,6 @@ useEffect(() => {
   checkSupabase();
 }, []);
   useEffect(() => localStorage.setItem('pw-recent', JSON.stringify(recent)), [recent]);
-  useEffect(() => localStorage.setItem('pw-playlists', JSON.stringify(playlists)), [playlists]);
 
   // Keep the latest state in a ref so the recovery timer itself stays alive.
   useEffect(() => {
@@ -1343,11 +1364,20 @@ useEffect(() => {
     setQueue(prev => [...prev.filter(t => t.id !== track.id), track]);
     setToast('Added to queue');
   }
-  function addToPlaylist(playlistId, track) {
+  async function addToPlaylist(playlistId, track) {
+    setPlaylistTrack(null);
+    const { error } = await addPlaylistTrack(supabase, playlistId, track);
+    if (error) { console.error('Could not add to playlist:', error.message); setToast('Could not add to playlist'); return; }
     setPlaylists(prev => prev.map(p => p.id !== playlistId || p.ids.includes(track.id) ? p
       : { ...p, ids: [...p.ids, track.id], tracks: [...(p.tracks || []), track] }));
-    setPlaylistTrack(null);
     setToast('Added to playlist');
+  }
+  async function togglePlaylistSharing(playlist) {
+    const roomId = playlist.roomId ? null : ROOM_ID;
+    const { error } = await setPlaylistRoom(supabase, playlist.id, roomId);
+    if (error) { console.error('Could not change playlist sharing:', error.message); setToast('Could not change sharing'); return; }
+    setPlaylists(prev => prev.map(p => p.id === playlist.id ? { ...p, roomId } : p));
+    setToast(roomId ? 'Shared with your Together partner' : 'Playlist is private again');
   }
   async function searchYouTube(e, termOverride) {
     e?.preventDefault();
@@ -1486,7 +1516,15 @@ useEffect(() => {
 
   // Library, Liked Songs, Recently Played and playlists share one header and song list.
   const accountInitial = (session?.user?.email?.[0] || 'P').toUpperCase();
-  const createPlaylist = () => { const name = prompt('Name your playlist'); if (name?.trim()) setPlaylists(p => [...p, { id: crypto.randomUUID(), name: name.trim(), ids: [] }]); };
+  const createPlaylist = async () => {
+    const name = prompt('Name your playlist')?.trim();
+    if (!name || !session?.user?.id) return null;
+    const { data, error } = await insertPlaylist(supabase, session.user.id, name);
+    if (error) { console.error('Could not create playlist:', error.message); setToast('Could not create playlist'); return null; }
+    setPlaylists(p => [...p, data]);
+    return data;
+  };
+  const playlistLabel = p => p.roomId ? (p.ownerId === session?.user?.id ? 'Shared by you' : 'Shared with you') : null;
   const playlistItems = p => p?.ids.map(id => [...(p.tracks || []), ...demoTracks, ...liked, ...recent].find(t => t.id === id)).filter(Boolean) || [];
   const songCount = n => `${n} ${n === 1 ? 'song' : 'songs'}`;
   const Cover = (items, Icon) => <span className={`collection-cover ${items.length >= 4 ? 'grid' : ''}`} aria-hidden="true">{items.length ? items.slice(0, items.length >= 4 ? 4 : 1).map(t => <span className="cover" key={t.id}><img src={art(t)} alt="" loading="lazy"/></span>) : <Icon size={32}/>}</span>;
@@ -1498,8 +1536,11 @@ useEffect(() => {
     const Icon = playlist ? ListMusic : activeView === 'Liked Songs' ? Heart : activeView === 'Recently Played' ? Clock3 : Library;
     const collections = [['Liked Songs', 'Liked Songs', liked, Heart], ['Recently Played', 'Recently Played', recent, Clock3], ...playlists.map(p => [`playlist:${p.id}`, p.name, playlistItems(p), ListMusic])];
     return <div className="home-view library-view">
-      <header className="collection-header">{Cover(items, Icon)}<div><span className="eyebrow">{playlist ? 'PLAYLIST' : 'YOUR MUSIC'}</span><h1>{title}</h1><p>{songCount(items.length)}</p>
-        {items.length > 0 && <button type="button" className="primary-button" onClick={() => playTrack(items[0], 0, { context: items })}><Play size={17} fill="currentColor"/> Play all</button>}</div></header>
+      <header className="collection-header">{Cover(items, Icon)}<div><span className="eyebrow">{playlist ? (playlistLabel(playlist)?.toUpperCase() || 'PLAYLIST') : 'YOUR MUSIC'}</span><h1>{title}</h1><p>{songCount(items.length)}</p>
+        <div className="collection-actions">
+          {items.length > 0 && <button type="button" className="primary-button" onClick={() => playTrack(items[0], 0, { context: items })}><Play size={17} fill="currentColor"/> Play all</button>}
+          {playlist && ROOM_ID && playlist.ownerId === session?.user?.id && <button type="button" className="secondary-button" onClick={() => togglePlaylistSharing(playlist)}><Users size={17}/> {playlist.roomId ? 'Stop sharing' : 'Share with partner'}</button>}
+        </div></div></header>
       {isLibrary && <section className="section-block">{Heading('COLLECTIONS', 'Your playlists', <button type="button" className="text-button" onClick={createPlaylist}>New playlist</button>)}
         <div className="collection-grid">{collections.map(([view, name, tracks, CardIcon]) => <button type="button" className="collection-card" key={view} onClick={() => setActiveView(view)}>{Cover(tracks, CardIcon)}<strong>{name}</strong><span>{songCount(tracks.length)}</span></button>)}</div></section>}
       <section className="section-block">{isLibrary && Heading('LIKED AND RECENTLY PLAYED', 'Your songs')}
@@ -1550,7 +1591,7 @@ if (!session) {
         </nav>
         <div className="playlist-heading"><span>PLAYLISTS</span><button className="icon-button" aria-label="Create playlist" title="Create playlist" onClick={createPlaylist}><Plus size={18}/></button></div>
         <nav className="playlist-nav">
-          {playlists.map(p => <button className={`nav-link ${activeView === `playlist:${p.id}` ? 'active' : ''}`} aria-current={activeView === `playlist:${p.id}` ? 'page' : undefined} key={p.id} data-count={playlistItems(p).length} onClick={() => { setActiveView(`playlist:${p.id}`); setMobileNav(false); }}>{Cover(playlistItems(p), ListMusic)}{p.name}</button>)}
+          {playlists.map(p => <button className={`nav-link ${activeView === `playlist:${p.id}` ? 'active' : ''}`} aria-current={activeView === `playlist:${p.id}` ? 'page' : undefined} key={p.id} data-count={playlistItems(p).length} title={p.name} onClick={() => { setActiveView(`playlist:${p.id}`); setMobileNav(false); }}>{Cover(playlistItems(p), ListMusic)}<span className="playlist-name">{p.name}</span>{p.roomId && <Users size={14} className="playlist-shared" aria-label={playlistLabel(p)}/>}</button>)}
         </nav>
         <div className="sidebar-bottom account-card"><span className="avatar" aria-hidden="true">{accountInitial}</span><div><strong>{session.user.email?.split('@')[0] || 'Signed in'}</strong><span>{playbackMode === 'personal' ? 'Personal playback' : 'Together Mode'}</span></div></div>{previewDiagnosticsEnabled && <button ref={reportProblemRef} type="button" className="nav-link" title="Saves a report file to send to whoever invited you">Report a problem (saves a file)</button>}
       </aside>
@@ -1615,7 +1656,7 @@ if (!session) {
         <div className="expanded-volume"><button className="icon-button" aria-label={muted ? 'Unmute' : 'Mute'} onClick={() => setMuted(v => !v)}>{muted ? <VolumeX size={18}/> : <Volume2 size={18}/>}</button><input aria-label="Volume" type="range" min="0" max="100" value={muted ? 0 : volume} onChange={e => { setVolume(Number(e.target.value)); setMuted(false); }}/></div>
         <p className="embed-note">Use the visible YouTube player panel to watch the video or keep it compact.</p>
       </div>}
-      {playlistTrack && <div className="playlist-picker" role="dialog" aria-label="Add to playlist"><div className="queue-header"><strong>Add to playlist</strong><button className="icon-button" aria-label="Close playlist picker" onClick={() => setPlaylistTrack(null)}><X/></button></div>{playlists.map(p => <button className="nav-link" key={p.id} onClick={() => addToPlaylist(p.id, playlistTrack)}><ListMusic size={18}/>{p.name}</button>)}</div>}
+      {playlistTrack && <div className="playlist-picker" role="dialog" aria-label="Add to playlist"><div className="queue-header"><strong>Add to playlist</strong><button className="icon-button" aria-label="Close playlist picker" onClick={() => setPlaylistTrack(null)}><X/></button></div>{playlists.map(p => <button className="nav-link" key={p.id} onClick={() => addToPlaylist(p.id, playlistTrack)}><ListMusic size={18}/>{p.name}{p.roomId && <Users size={14} className="playlist-shared" aria-label={playlistLabel(p)}/>}</button>)}<button className="nav-link" onClick={async () => { const track = playlistTrack; const created = await createPlaylist(); if (created) addToPlaylist(created.id, track); }}><Plus size={18}/>New playlist</button></div>}
       {iframeCandidate && <section ref={iframePromptRef} className="iframe-candidate" data-placement={iframePromptPlace?.place || 'usual'}
         style={iframePromptPlace ? { left: `${iframePromptPlace.left}px`, width: `${iframePromptPlace.width}px`, top: iframePromptPlace.top === null ? 'auto' : `${iframePromptPlace.top}px`, bottom: iframePromptPlace.bottom === null ? 'auto' : `${iframePromptPlace.bottom}px`, maxHeight: `${iframePromptPlace.maxHeight}px` } : undefined}
         role="region" aria-labelledby="iframe-candidate-heading" aria-live="polite">

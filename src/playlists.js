@@ -1,0 +1,58 @@
+// Playlists live in Supabase (pw_personal_playlists + pw_personal_playlist_tracks). A playlist
+// with room_id set is shared with the other member of that Together room; RLS enforces who
+// can see or change what, so this module only shapes rows for the app.
+
+const LEGACY_KEY = 'pw-playlists';
+const thumb = id => `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+
+// App shape: { id, name, ownerId, roomId, ids, tracks }.
+export function toPlaylist(row) {
+  const tracks = [...(row.pw_personal_playlist_tracks || [])]
+    .sort((a, b) => String(a.added_at).localeCompare(String(b.added_at)))
+    .map(t => ({ id: t.video_id, title: t.title, artist: t.artist || '', duration: 'YouTube', thumbnail: t.thumbnail || thumb(t.video_id) }));
+  return { id: row.id, name: row.name, ownerId: row.user_id, roomId: row.room_id || null, ids: tracks.map(t => t.id), tracks };
+}
+
+export async function loadPlaylists(supabase) {
+  const { data, error } = await supabase.from('pw_personal_playlists')
+    .select('id, name, user_id, room_id, created_at, pw_personal_playlist_tracks(video_id, title, artist, thumbnail, added_at)')
+    .order('created_at', { ascending: true });
+  return error ? { error } : { data: (data || []).map(toPlaylist) };
+}
+
+export async function createPlaylist(supabase, userId, name, roomId = null) {
+  const { data, error } = await supabase.from('pw_personal_playlists')
+    .insert({ user_id: userId, name, room_id: roomId }).select('id, name, user_id, room_id').single();
+  return error ? { error } : { data: toPlaylist(data) };
+}
+
+export async function addPlaylistTrack(supabase, playlistId, track) {
+  return supabase.from('pw_personal_playlist_tracks').upsert(
+    { playlist_id: playlistId, video_id: track.id, title: track.title || 'Untitled', artist: track.artist || '', thumbnail: track.thumbnail || thumb(track.id) },
+    { onConflict: 'playlist_id,video_id', ignoreDuplicates: true });
+}
+
+export async function setPlaylistRoom(supabase, playlistId, roomId) {
+  return supabase.from('pw_personal_playlists').update({ room_id: roomId }).eq('id', playlistId);
+}
+
+// Playlists made before this change exist only in this browser's localStorage. Copy the ones
+// worth keeping (any with songs, or renamed from the old default) into the signed-in account
+// once, then forget the local copy.
+export async function migrateLocalPlaylists(supabase, userId, storage = localStorage) {
+  let local;
+  try { local = JSON.parse(storage.getItem(LEGACY_KEY)); } catch { local = null; }
+  if (!Array.isArray(local)) return false;
+  for (const p of local) {
+    const tracks = (p.tracks || []).filter(t => p.ids?.includes(t.id));
+    if (!tracks.length && (p.id === 'mix' || !p.name?.trim())) continue;
+    const created = await createPlaylist(supabase, userId, p.name.trim());
+    if (created.error) return false; // keep the local copy and try again next time
+    for (const t of tracks) {
+      const { error } = await addPlaylistTrack(supabase, created.data.id, t);
+      if (error) return false;
+    }
+  }
+  storage.removeItem(LEGACY_KEY);
+  return true;
+}

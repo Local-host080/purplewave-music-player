@@ -1,0 +1,64 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { toPlaylist, migrateLocalPlaylists } from './playlists.js';
+
+// A tiny stand-in for the Supabase query builder: records inserts/upserts and hands back ids.
+function fakeSupabase({ failOn } = {}) {
+  const calls = [];
+  let nextId = 1;
+  const from = table => ({
+    insert: row => ({ select: () => ({ single: async () => {
+      calls.push({ table, op: 'insert', row });
+      return failOn === table ? { error: { message: 'nope' } } : { data: { id: nextId++, ...row } };
+    } }) }),
+    upsert: async (row, options) => { calls.push({ table, op: 'upsert', row, options }); return failOn === table ? { error: { message: 'nope' } } : { error: null }; },
+  });
+  return { calls, client: { from } };
+}
+
+function memoryStorage(value) {
+  const store = new Map(value === undefined ? [] : [['pw-playlists', JSON.stringify(value)]]);
+  return { getItem: k => store.get(k) ?? null, removeItem: k => store.delete(k), has: k => store.has(k) };
+}
+
+describe('toPlaylist', () => {
+  it('orders songs by when they were added and keeps sharing info', () => {
+    const p = toPlaylist({ id: 7, name: 'Road trip', user_id: 'u1', room_id: 'purplewave-private', pw_personal_playlist_tracks: [
+      { video_id: 'b', title: 'B', added_at: '2026-12-21T10:00:02Z' },
+      { video_id: 'a', title: 'A', artist: 'X', thumbnail: 't', added_at: '2026-12-21T10:00:01Z' },
+    ] });
+    assert.deepEqual([p.id, p.name, p.ownerId, p.roomId, p.ids], [7, 'Road trip', 'u1', 'purplewave-private', ['a', 'b']]);
+    assert.equal(p.tracks[1].thumbnail, 'https://i.ytimg.com/vi/b/hqdefault.jpg');
+  });
+});
+
+describe('migrateLocalPlaylists', () => {
+  it('copies browser-only playlists with songs into the account, skips the empty default, then forgets them', async () => {
+    const { client, calls } = fakeSupabase();
+    const storage = memoryStorage([
+      { id: 'mix', name: 'My Playlist', ids: [] },
+      { id: 'x', name: 'Chill ', ids: ['v1'], tracks: [{ id: 'v1', title: 'Song' }, { id: 'gone', title: 'Removed' }] },
+      { id: 'y', name: 'Empty but named', ids: [] },
+    ]);
+    assert.equal(await migrateLocalPlaylists(client, 'u1', storage), true);
+    assert.deepEqual(calls.filter(c => c.op === 'insert').map(c => c.row), [
+      { user_id: 'u1', name: 'Chill', room_id: null },
+      { user_id: 'u1', name: 'Empty but named', room_id: null },
+    ]);
+    assert.deepEqual(calls.filter(c => c.op === 'upsert').map(c => c.row.video_id), ['v1']);
+    assert.equal(storage.has('pw-playlists'), false);
+  });
+
+  it('keeps the local copy when saving fails', async () => {
+    const { client } = fakeSupabase({ failOn: 'pw_personal_playlist_tracks' });
+    const storage = memoryStorage([{ id: 'x', name: 'Chill', ids: ['v1'], tracks: [{ id: 'v1', title: 'Song' }] }]);
+    assert.equal(await migrateLocalPlaylists(client, 'u1', storage), false);
+    assert.equal(storage.has('pw-playlists'), true);
+  });
+
+  it('does nothing when there is no local copy', async () => {
+    const { client, calls } = fakeSupabase();
+    assert.equal(await migrateLocalPlaylists(client, 'u1', memoryStorage()), false);
+    assert.deepEqual(calls, []);
+  });
+});
