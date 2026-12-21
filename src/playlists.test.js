@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { toPlaylist, migrateLocalPlaylists, renamePlaylist, removePlaylistTrack } from './playlists.js';
+import { toPlaylist, migrateLocalPlaylists, renamePlaylist, removePlaylistTrack, deletePlaylist } from './playlists.js';
 
 // A tiny stand-in for the Supabase query builder: records inserts/upserts and hands back ids.
 function fakeSupabase({ failOn } = {}) {
@@ -80,6 +80,12 @@ describe('editing a playlist', () => {
     const { seen, client } = recorder();
     await renamePlaylist(client, 7, 'Late night');
     assert.deepEqual(seen, [{ table: 'pw_personal_playlists', op: 'update', values: { name: 'Late night' }, filters: [['id', 7]] }]);
+  });
+
+  it('deletes only the chosen playlist', async () => {
+    const { seen, client } = recorder();
+    await deletePlaylist(client, 7);
+    assert.deepEqual(seen, [{ table: 'pw_personal_playlists', op: 'delete', filters: [['id', 7]] }]);
   });
 
   it('removes one song from one playlist', async () => {
