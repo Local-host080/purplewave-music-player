@@ -1,21 +1,27 @@
 name: Pull request checks
 
+# Every pull request into main or testing, when opened or reopened and on each push to it. No secrets are
+# used: with no Supabase variables and no VERCEL_ENV the build connects to nothing, and the Vercel preview
+# guard in scripts/buildEnv.js is left as it is.
 on:
   pull_request:
     branches:
       - main
+      - testing
 
 permissions:
   contents: read
 
+# One run per pull request: a new push cancels the run still going for the previous one.
 concurrency:
   group: pr-checks-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Install and build
+    name: Test and build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -28,11 +34,12 @@ jobs:
           node-version: 24
           cache: npm
 
-      - name: Install dependencies
+      - name: Install dependencies (from package-lock.json)
         run: npm ci
 
-      - name: Run automated tests when configured
-        run: npm run test --if-present
+      # npm test runs the Node tests, then the Vitest tests; a failure in either fails this step.
+      - name: Run tests (Node and Vitest)
+        run: npm test
 
       - name: Build application
         run: npm run build
