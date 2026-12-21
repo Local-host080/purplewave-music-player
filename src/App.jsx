@@ -95,6 +95,10 @@ const [loginError, setLoginError] = useState('');
   const [liked, setLiked] = useState([]); // from pw_favorites once signed in
   // Playlists come from Supabase once signed in; shared ones belong to the Together room.
   const [playlists, setPlaylists] = useState([]);
+  const [playlistsLoad, setPlaylistsLoad] = useState({ userId: null, status: 'loading' }); // loading | ready | error, per account
+  const reloadPlaylistsRef = useRef(null);
+  const playlistsVersionRef = useRef(0); // bumped by each load: only the latest load's answer is used
+  const playlistsEditsRef = useRef(0); // bumped by each edit saved here: a load that started before it is out of date
   const [activeView, setActiveViewState] = useState('Home');
   const [queueOpen, setQueueOpen] = useState(false);
   // queue: songs the user added (played first). played: this session's songs in order, for Previous.
@@ -857,24 +861,48 @@ useEffect(() => {
 }, [session?.user?.id]);
 
 // Load this account's playlists and the ones shared with its Together room, copying any older
-// browser-only playlists in first. Reload when the tab regains focus so a partner's changes show up.
+// browser-only playlists in first. Reload when the tab regains focus, and when the Library or a
+// playlist is opened, so a partner's changes show up.
 useEffect(() => {
   const userId = session?.user?.id;
   setPlaylists([]);
+  setPlaylistsLoad({ userId, status: 'loading' });
   if (!userId) return;
   let cancelled = false;
+  let loaded = false;
   const refresh = async () => {
+    const version = ++playlistsVersionRef.current;
+    const edits = playlistsEditsRef.current;
     const { data, error } = await loadPlaylists(supabase);
-    if (cancelled) return;
-    if (error) console.error('Could not load playlists:', error.message);
-    else setPlaylists(data);
+    if (cancelled || version !== playlistsVersionRef.current) return; // a later load will answer
+    if (edits !== playlistsEditsRef.current) { refresh(); return; } // an edit landed meanwhile: load it too
+    if (error) {
+      console.error('Could not load playlists:', error.message);
+      if (!loaded) { setPlaylistsLoad({ userId, status: 'error' }); setToast('Could not load your playlists'); }
+      return;
+    }
+    loaded = true;
+    setPlaylists(data);
+    setPlaylistsLoad({ userId, status: 'ready' });
   };
+  reloadPlaylistsRef.current = refresh;
   migrateLocalPlaylists(supabase, userId).catch(() => false).then(refresh);
   const onFocus = () => { if (document.visibilityState !== 'hidden') refresh(); };
   window.addEventListener('focus', onFocus);
   document.addEventListener('visibilitychange', onFocus);
-  return () => { cancelled = true; window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onFocus); };
+  return () => { cancelled = true; reloadPlaylistsRef.current = null; window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onFocus); };
 }, [session?.user?.id]);
+useEffect(() => {
+  if (activeView === 'Your Library' || activeView.startsWith('playlist:')) reloadPlaylistsRef.current?.();
+}, [activeView]);
+// An open playlist that is gone once the list has loaded (deleted, or no longer shared with this
+// account) sends the page back to the Library.
+const playlistsReady = playlistsLoad.status === 'ready' && playlistsLoad.userId === session?.user?.id;
+useEffect(() => {
+  if (!playlistsReady || !activeView.startsWith('playlist:') || playlists.some(p => `playlist:${p.id}` === activeView)) return;
+  setActiveViewState('Your Library');
+  setToast('That playlist is no longer available');
+}, [playlistsReady, playlists, activeView]);
 
 async function savePreferences(next = {}) {
   if (!session?.user?.id) return;
@@ -1474,6 +1502,7 @@ useEffect(() => {
     setPlaylistTrack(null);
     const { error } = await addPlaylistTrack(supabase, playlistId, track);
     if (error) { console.error('Could not add to playlist:', error.message); setToast('Could not add to playlist'); return; }
+    playlistsEditsRef.current += 1;
     setPlaylists(prev => prev.map(p => p.id !== playlistId || p.ids.includes(track.id) ? p
       : { ...p, ids: [...p.ids, track.id], tracks: [...(p.tracks || []), track] }));
     setToast('Added to playlist');
@@ -1481,23 +1510,36 @@ useEffect(() => {
   async function removeFromPlaylist(playlist, track) {
     const { error } = await removePlaylistTrack(supabase, playlist.id, track.id);
     if (error) { console.error('Could not remove from playlist:', error.message); setToast('Could not remove from playlist'); return; }
+    playlistsEditsRef.current += 1;
     setPlaylists(prev => prev.map(p => p.id !== playlist.id ? p
       : { ...p, ids: p.ids.filter(id => id !== track.id), tracks: (p.tracks || []).filter(t => t.id !== track.id) }));
     setToast('Removed from playlist');
   }
+  // A rename or delete that touched no row: the playlist was deleted or stopped being shared with
+  // this account since the list was loaded. The database allowed nothing, so say so and catch up.
+  function playlistGone(playlist) {
+    playlistsEditsRef.current += 1;
+    setPlaylists(prev => prev.filter(p => p.id !== playlist.id));
+    setActiveView('Your Library');
+    setToast('That playlist is no longer available'); // opening the Library reloads the list
+  }
   async function renamePlaylistTo(playlist) {
     const name = prompt('Rename playlist', playlist.name)?.trim();
     if (!name || name === playlist.name) return;
-    const { error } = await renamePlaylist(supabase, playlist.id, name);
+    const { data, error } = await renamePlaylist(supabase, playlist.id, name);
     if (error) { console.error('Could not rename playlist:', error.message); setToast('Could not rename playlist'); return; }
+    if (!data?.length) { playlistGone(playlist); return; }
+    playlistsEditsRef.current += 1;
     setPlaylists(prev => prev.map(p => p.id === playlist.id ? { ...p, name } : p));
     setToast('Playlist renamed');
   }
   async function deletePlaylistNow(playlist) {
     const warning = playlist.roomId ? ' It is shared, so it will be deleted for your partner too.' : '';
     if (!confirm(`Delete "${playlist.name}"?${warning}`)) return;
-    const { error } = await deletePlaylist(supabase, playlist.id);
+    const { data, error } = await deletePlaylist(supabase, playlist.id);
     if (error) { console.error('Could not delete playlist:', error.message); setToast('Could not delete playlist'); return; }
+    if (!data?.length) { playlistGone(playlist); return; }
+    playlistsEditsRef.current += 1;
     setPlaylists(prev => prev.filter(p => p.id !== playlist.id));
     setActiveView('Your Library');
     setToast('Playlist deleted');
@@ -1506,6 +1548,7 @@ useEffect(() => {
     const roomId = playlist.roomId ? null : ROOM_ID;
     const { error } = await setPlaylistRoom(supabase, playlist.id, roomId);
     if (error) { console.error('Could not change playlist sharing:', error.message); setToast('Could not change sharing'); return; }
+    playlistsEditsRef.current += 1;
     setPlaylists(prev => prev.map(p => p.id === playlist.id ? { ...p, roomId } : p));
     setToast(roomId ? 'Shared with your Together partner' : 'Playlist is private again');
   }
@@ -1658,6 +1701,7 @@ useEffect(() => {
     if (!name || !session?.user?.id) return null;
     const { data, error } = await insertPlaylist(supabase, session.user.id, name);
     if (error) { console.error('Could not create playlist:', error.message); setToast('Could not create playlist'); return null; }
+    playlistsEditsRef.current += 1;
     setPlaylists(p => [...p, data]);
     return data;
   };
@@ -1669,11 +1713,12 @@ useEffect(() => {
     const playlist = playlists.find(p => `playlist:${p.id}` === activeView);
     const isLibrary = activeView === 'Your Library';
     const items = activeView.startsWith('playlist:') ? playlistItems(playlist) : visibleTracks;
-    const title = playlist?.name || activeView;
-    const Icon = playlist ? ListMusic : activeView === 'Liked Songs' ? Heart : activeView === 'Recently Played' ? Clock3 : Library;
+    const missingPlaylist = activeView.startsWith('playlist:') && !playlist;
+    const title = playlist?.name || (missingPlaylist ? 'Playlist' : activeView);
+    const Icon = playlist || missingPlaylist ? ListMusic : activeView === 'Liked Songs' ? Heart : activeView === 'Recently Played' ? Clock3 : Library;
     const collections = [['Liked Songs', 'Liked Songs', liked, Heart], ['Recently Played', 'Recently Played', recent, Clock3], ...playlists.map(p => [`playlist:${p.id}`, p.name, playlistItems(p), ListMusic])];
     return <div className="home-view library-view">
-      <header className="collection-header">{Cover(items, Icon)}<div><span className="eyebrow">{playlist ? (playlistLabel(playlist)?.toUpperCase() || 'PLAYLIST') : 'YOUR MUSIC'}</span><h1>{title}</h1><p>{songCount(items.length)}</p>
+      <header className="collection-header">{Cover(items, Icon)}<div><span className="eyebrow">{playlist ? (playlistLabel(playlist)?.toUpperCase() || 'PLAYLIST') : 'YOUR MUSIC'}</span><h1>{title}</h1><p>{missingPlaylist ? '\u00a0' : songCount(items.length)}</p>
         <div className="collection-actions">
           {items.length > 0 && <button type="button" className="primary-button" onClick={() => playTrack(items[0], 0, { context: items })}><Play size={17} fill="currentColor"/> Play all</button>}
           {playlist && <button type="button" className="secondary-button" onClick={() => renamePlaylistTo(playlist)}><Pencil size={17}/> Rename</button>}
@@ -1684,6 +1729,9 @@ useEffect(() => {
         <div className="collection-grid">{collections.map(([view, name, tracks, CardIcon]) => <button type="button" className="collection-card" key={view} onClick={() => setActiveView(view)}>{Cover(tracks, CardIcon)}<strong>{name}</strong><span>{songCount(tracks.length)}</span></button>)}</div></section>}
       <section className="section-block">{isLibrary && Heading('LIKED AND RECENTLY PLAYED', 'Your songs')}
         {items.length ? <div className="track-list">{items.map((t, i) => TrackRow({ track: t, index: i, context: items, playlist }))}</div>
+          : missingPlaylist ? (playlistsLoad.status === 'error'
+            ? <div className="empty-state compact" role="alert"><ListMusic size={26}/><strong>Could not load this playlist.</strong><span>Check your connection, then come back to this tab to try again.</span></div>
+            : <div className="empty-state compact" role="status"><ListMusic size={26}/><strong>Loading playlist…</strong></div>)
           : playlist ? EmptyState(ListMusic, 'This playlist is ready for a soundtrack.', 'Use the add-to-playlist button on any song.')
           : EmptyState(Music2, 'Nothing here just yet.', 'Play a song or save one to build your collection.')}
       </section>

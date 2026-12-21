@@ -70,22 +70,23 @@ describe('editing a playlist', () => {
     const client = { from: table => {
       const q = { table, filters: [] };
       seen.push(q);
-      const chain = { eq: (k, v) => { q.filters.push([k, v]); return chain; }, then: r => r({ error: null }) };
+      const chain = { eq: (k, v) => { q.filters.push([k, v]); return chain; }, select: cols => { q.returning = cols; return chain; }, then: r => r({ error: null }) };
       return { update: values => { q.op = 'update'; q.values = values; return chain; }, delete: () => { q.op = 'delete'; return chain; } };
     } };
     return { seen, client };
   }
 
+  // Rename and delete ask for the changed rows back, so a playlist that is gone (none changed) can be told apart.
   it('renames only the chosen playlist', async () => {
     const { seen, client } = recorder();
     await renamePlaylist(client, 7, 'Late night');
-    assert.deepEqual(seen, [{ table: 'pw_personal_playlists', op: 'update', values: { name: 'Late night' }, filters: [['id', 7]] }]);
+    assert.deepEqual(seen, [{ table: 'pw_personal_playlists', op: 'update', values: { name: 'Late night' }, filters: [['id', 7]], returning: 'id' }]);
   });
 
   it('deletes only the chosen playlist', async () => {
     const { seen, client } = recorder();
     await deletePlaylist(client, 7);
-    assert.deepEqual(seen, [{ table: 'pw_personal_playlists', op: 'delete', filters: [['id', 7]] }]);
+    assert.deepEqual(seen, [{ table: 'pw_personal_playlists', op: 'delete', filters: [['id', 7]], returning: 'id' }]);
   });
 
   it('removes one song from one playlist', async () => {
