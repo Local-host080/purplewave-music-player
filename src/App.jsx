@@ -1081,6 +1081,8 @@ useEffect(() => {
   const [partnerPresence, setPartnerPresence] = useState(null);
   const presenceChannelRef = useRef(null);
   const myDisplayName = displayNameFor(session?.user);
+  const myDisplayNameRef = useRef(myDisplayName);
+  myDisplayNameRef.current = myDisplayName;
   useEffect(() => {
     setPartnerPresence(null);
     if (!userId || !ROOM_ID || playbackMode !== 'together') return undefined;
@@ -1092,7 +1094,7 @@ useEffect(() => {
       .subscribe(status => {
         if (!active) return;
         diagnosticsRef.current?.record('together', 'presence-status', { status });
-        if (status === 'SUBSCRIBED') { presenceChannelRef.current = channel; channel.track?.({ name: displayNameFor(session?.user) }); }
+        if (status === 'SUBSCRIBED') { presenceChannelRef.current = channel; channel.track?.({ name: myDisplayNameRef.current }); }
         else { presenceChannelRef.current = null; setPartnerPresence(null); }
       });
     return () => { active = false; presenceChannelRef.current = null; setPartnerPresence(null); supabase.removeChannel(channel); };
