@@ -2166,6 +2166,15 @@ footer { color: var(--pw-color-text-3); padding-bottom: 22px; }
 .home-greeting { margin: 0 0 var(--pw-space-5); }
 .home-greeting h1 { margin: 0; font: var(--pw-weight-bold) clamp(28px, 3.6vw, 44px)/1.05 var(--pw-font-display); letter-spacing: -.03em; color: var(--pw-color-text-1); }
 .home-greeting p { margin: var(--pw-space-2) 0 0; color: var(--pw-color-text-2); font-size: var(--pw-text-md); }
+.home-greeting h1 { overflow-wrap: break-word; }
+/* The quote sits under the greeting as quiet text, set off by a thin accent rule. */
+.home-quote { margin: var(--pw-space-3) 0 0; max-width: 62ch; padding-left: var(--pw-space-3); border-left: 2px solid var(--pw-color-accent-text); }
+.home-quote blockquote { margin: 0; }
+.home-quote p { margin: 0; color: var(--pw-color-text-2); font-size: var(--pw-text-sm); font-style: italic; line-height: 1.5; overflow-wrap: break-word; }
+.pw-name-field { display: flex; gap: var(--pw-space-2); flex-shrink: 0; }
+.pw-name-field input { width: min(220px, 100%); min-width: 0; padding: 8px 12px; border: 1px solid var(--pw-color-border-strong); border-radius: var(--pw-radius-sm); background: var(--pw-color-surface-1); color: var(--pw-color-text-1); font: inherit; font-size: var(--pw-text-sm); }
+.pw-name-field button:disabled { opacity: .5; cursor: default; }
+@media (max-width: 760px) { .pw-name-field { width: 100%; } .pw-name-field input { flex: 1; width: auto; } }
 
 /* Hero + quick picks */
 .home-top { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--pw-space-4); }

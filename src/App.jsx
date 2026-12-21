@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
-import { isAllowedRoomUser, getRoomIdForUser } from './roomAuthorization.js';
+import { isAllowedRoomUser, getRoomIdForUser, getRoomMemberIds } from './roomAuthorization.js';
+import { displayNameFor, cleanDisplayName, timeGreeting, pickFreshQuote, pickNickname, partnerFromPresence, NICKNAME_ROOM_ID, MAX_NAME_LENGTH } from './greeting.js';
 import { loadPlaylists, createPlaylist as insertPlaylist, addPlaylistTrack, removePlaylistTrack, renamePlaylist, deletePlaylist, setPlaylistRoom, migrateLocalPlaylists } from './playlists.js';
 import { resolveYoutubePlaybackEvent, getPlaybackDisplayState, AUTOPLAY_CONFIRM_MS } from './youtubePlaybackEvents.js';
 import { recordPendingLoad, requestTrackedPlayerVideo, settlePendingLoad, classifyPlayerSample, readSampleVideoId } from './youtubeIframeSelection.js';
@@ -947,6 +948,19 @@ async function changePlaybackMode(mode) {
   setToast(mode === 'together' ? 'Together Mode enabled' : 'Personal Mode enabled');
 }
 
+// Your name: saved to this account's own auth metadata (display_name). Only the account itself can change it.
+const [nameDraft, setNameDraft] = useState(null); // null: not being edited, shows the saved name
+async function saveDisplayName(e) {
+  e.preventDefault();
+  const typed = String(nameDraft ?? '').trim();
+  const name = typed ? cleanDisplayName(typed) : '';
+  if (name === null) { setToast(typed.includes('@') ? 'Use a name, not an email address' : `Use up to ${MAX_NAME_LENGTH} characters`); return; }
+  const { error } = await supabase.auth.updateUser({ data: { display_name: name || null } });
+  if (error) { console.error('Could not save your name:', error.message); setToast('Could not save your name'); return; }
+  setNameDraft(null);
+  setToast(name ? 'Name saved' : 'Name removed');
+}
+
 async function changeActivityPrivacy(share) {
   const ok = await savePreferences({ share_activity: share });
   if (ok) { setShareActivity(share); setToast(share ? 'Listening activity is shared' : 'Listening activity is private'); }
@@ -1053,6 +1067,38 @@ useEffect(() => {
     const timer = window.setInterval(saveSnapshot, 2000);
     return () => { saveSnapshot(); window.removeEventListener('pagehide', saveSnapshot); document.removeEventListener('visibilitychange', onVisibilityChange); window.clearInterval(timer); };
   }, []);
+
+  // Home greeting. The quote and the partner's nickname are picked once per sign-in (and so once per page
+  // load) and stay the same through re-renders; they are display text only.
+  const [greetingPicks, setGreetingPicks] = useState(null);
+  useLayoutEffect(() => { setGreetingPicks(userId ? { quote: pickFreshQuote(), nickname: pickNickname() } : null); setNameDraft(null); }, [userId]);
+
+  // Together Mode presence. While this account is a room member in Together Mode it joins the room's
+  // private Realtime channel, which RLS on realtime.messages opens to that room's members only. The
+  // partner counts as connected only while Presence reports the other member there: not from the
+  // Together setting, the room row or an earlier session. Leaving, errors and mode or account changes
+  // clear it.
+  const [partnerPresence, setPartnerPresence] = useState(null);
+  const presenceChannelRef = useRef(null);
+  const myDisplayName = displayNameFor(session?.user);
+  useEffect(() => {
+    setPartnerPresence(null);
+    if (!userId || !ROOM_ID || playbackMode !== 'together') return undefined;
+    const memberIds = getRoomMemberIds(ROOM_ID).filter(id => id !== userId);
+    let active = true;
+    const channel = supabase.channel(`pw-presence:${ROOM_ID}`, { config: { private: true, presence: { key: userId } } });
+    const sync = () => { if (active) setPartnerPresence(partnerFromPresence(channel.presenceState?.(), { selfId: userId, memberIds })); };
+    channel.on('presence', { event: 'sync' }, sync).on('presence', { event: 'join' }, sync).on('presence', { event: 'leave' }, sync)
+      .subscribe(status => {
+        if (!active) return;
+        diagnosticsRef.current?.record('together', 'presence-status', { status });
+        if (status === 'SUBSCRIBED') { presenceChannelRef.current = channel; channel.track?.({ name: displayNameFor(session?.user) }); }
+        else { presenceChannelRef.current = null; setPartnerPresence(null); }
+      });
+    return () => { active = false; presenceChannelRef.current = null; setPartnerPresence(null); supabase.removeChannel(channel); };
+  }, [userId, ROOM_ID, playbackMode]);
+  // A changed name reaches the partner without leaving and rejoining.
+  useEffect(() => { presenceChannelRef.current?.track?.({ name: myDisplayName }); }, [myDisplayName]);
 
   // A restored tab may have lost its YouTube iframe while Android was locked.
   // Never force background autoplay; offer a user-gesture resume instead.
@@ -1522,7 +1568,11 @@ useEffect(() => {
   const Rail = (items, context, size = '') => <div className={`home-rail ${size}`}>{items.map(t => <button type="button" className="rail-card" key={t.id} onClick={() => playTrack(t, 0, { context })} aria-label={`Play ${t.title} by ${t.artist}`}><span className="rail-art cover"><img src={art(t)} alt="" loading="lazy"/><span className="rail-play" aria-hidden="true"><Play size={18} fill="currentColor"/></span></span><strong>{t.title}</strong><span>{t.artist}</span></button>)}</div>;
   const Heading = (eyebrow, title, action = null) => <div className="section-heading"><div><span className="eyebrow">{eyebrow}</span><h2>{title}</h2></div>{action}</div>;
   const homeNotice = { loading: 'Finding songs for you...', error: 'Could not reach YouTube for new recommendations. Your own songs are shown below.', unavailable: 'New recommendations need YouTube, which is switched off right now.' }[homeStatus];
-  const greeting = (h => h < 5 ? 'Good evening' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening')(new Date().getHours());
+  const greeting = timeGreeting();
+  const partnerLabel = partnerPresence && (ROOM_ID === NICKNAME_ROOM_ID ? greetingPicks?.nickname : partnerPresence.name || 'your partner');
+  const together = Boolean(partnerLabel);
+  const homeHeading = together ? `${greeting}, ${myDisplayName || 'you'} & ${partnerLabel}` : `${greeting}, ${myDisplayName || 'there'}`;
+  const homeSubtitle = together ? 'Listening together right now.' : preferencesReady && !home.empty ? 'Picked from your own listening.' : 'Your personal music space.';
   const featured = home.because?.seed || home.recentlyPlayed[0] || home.madeForYou[0] || null;
   const quickPicks = uniqueTracks([...home.recentlyPlayed, ...liked]).filter(t => t.id !== featured?.id).slice(0, 6);
   const artistArt = key => [...liked, ...home.recentlyPlayed, ...home.madeForYou].find(t => artistKey(t) === key);
@@ -1697,6 +1747,7 @@ if (!session) {
 
         {settingsOpen && <section className="pw-settings-panel">
           <div className="pw-settings-heading"><div><span className="eyebrow">YOUR LISTENING SPACE</span><h2>Playback & privacy</h2></div><button className="icon-button" onClick={() => setSettingsOpen(false)} aria-label="Close settings"><X size={18}/></button></div>
+          <form className="pw-setting-row pw-name-row" onSubmit={saveDisplayName}><div><strong><label htmlFor="pw-display-name">Your name</label></strong><span>Shown in your Home greeting and to your Together partner.</span></div><div className="pw-name-field"><input id="pw-display-name" type="text" maxLength={MAX_NAME_LENGTH} autoComplete="nickname" placeholder="Your name" value={nameDraft ?? myDisplayName ?? ''} onChange={e => setNameDraft(e.target.value)}/><button type="submit" className="sign-out-button" disabled={nameDraft === null}>Save</button></div></form>
           <div className="pw-setting-row"><div><strong>Listening mode</strong><span>Together shares playback with your room partner. Personal keeps your playback separate.</span></div><div className="pw-mode-buttons"><button className={playbackMode === 'together' ? 'active' : ''} onClick={() => changePlaybackMode('together')}>Together</button><button className={playbackMode === 'personal' ? 'active' : ''} onClick={() => changePlaybackMode('personal')}>Personal</button></div></div>
           <div className="pw-setting-row"><div><strong>Share listening activity</strong><span>{shareActivity ? 'Allow PurpleWave to show your current song when listening presence is added.' : 'Keep your current song hidden from shared listening presence.'}</span></div><button className={`pw-toggle ${shareActivity ? 'on' : ''}`} role="switch" aria-checked={shareActivity} onClick={() => changeActivityPrivacy(!shareActivity)}><span/></button></div>
           <div className="pw-setting-row together-status" data-ready={roomReady ? 'true' : 'false'}><div><strong>Together Mode</strong><span>{playbackMode === 'personal' ? 'Off. What you play stays on this device.' : roomStatus}</span></div><span className="together-pill">{playbackMode === 'personal' ? 'Personal' : roomReady ? 'Connected' : 'Not connected'}</span></div>
@@ -1709,7 +1760,8 @@ if (!session) {
         <div className="content-scroll">
           {activeView === 'Home' ? <>
             <div className="home-view">
-            <header className="home-greeting"><h1>{greeting}</h1><p>{preferencesReady && !home.empty ? 'Picked from your own listening.' : 'Your personal music space.'}</p></header>
+            <header className="home-greeting" data-together={together ? 'true' : undefined}><h1>{homeHeading}</h1><p>{homeSubtitle}</p>
+              {greetingPicks && <figure className="home-quote"><blockquote><p>{greetingPicks.quote.text}</p></blockquote></figure>}</header>
             {homeTop}
             {homeSectionsView}
             </div>
