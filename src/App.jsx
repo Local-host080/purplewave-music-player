@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
 import { isAllowedRoomUser, getRoomIdForUser } from './roomAuthorization.js';
-import { loadPlaylists, createPlaylist as insertPlaylist, addPlaylistTrack, removePlaylistTrack, renamePlaylist, setPlaylistRoom, migrateLocalPlaylists } from './playlists.js';
+import { loadPlaylists, createPlaylist as insertPlaylist, addPlaylistTrack, removePlaylistTrack, renamePlaylist, deletePlaylist, setPlaylistRoom, migrateLocalPlaylists } from './playlists.js';
 import { resolveYoutubePlaybackEvent, getPlaybackDisplayState, AUTOPLAY_CONFIRM_MS } from './youtubePlaybackEvents.js';
 import { recordPendingLoad, requestTrackedPlayerVideo, settlePendingLoad, classifyPlayerSample, readSampleVideoId } from './youtubeIframeSelection.js';
 import { choosePromptPlacement } from './iframePromptPlacement.js';
@@ -24,7 +24,7 @@ import { createDiagnostics, createPointerDiagnostics, detectBrowser, installBrow
 import {
   Search, Home, Compass, Library, Heart, Clock3, Plus, Play, Pause,
   SkipBack, SkipForward, Shuffle, Repeat, Volume2, VolumeX, ListMusic,
-  ListPlus, Music2, X, Youtube, Disc3, Menu, Users, Pencil, Minus
+  ListPlus, Music2, X, Youtube, Disc3, Menu, Users, Pencil, Minus, Trash2
 } from 'lucide-react';
 
 // Starter picks: shown only as clearly labelled starter content (never as personalised recommendations)
@@ -1387,6 +1387,15 @@ useEffect(() => {
     setPlaylists(prev => prev.map(p => p.id === playlist.id ? { ...p, name } : p));
     setToast('Playlist renamed');
   }
+  async function deletePlaylistNow(playlist) {
+    const warning = playlist.roomId ? ' It is shared, so it will be deleted for your partner too.' : '';
+    if (!confirm(`Delete "${playlist.name}"?${warning}`)) return;
+    const { error } = await deletePlaylist(supabase, playlist.id);
+    if (error) { console.error('Could not delete playlist:', error.message); setToast('Could not delete playlist'); return; }
+    setPlaylists(prev => prev.filter(p => p.id !== playlist.id));
+    setActiveView('Your Library');
+    setToast('Playlist deleted');
+  }
   async function togglePlaylistSharing(playlist) {
     const roomId = playlist.roomId ? null : ROOM_ID;
     const { error } = await setPlaylistRoom(supabase, playlist.id, roomId);
@@ -1558,6 +1567,7 @@ useEffect(() => {
         <div className="collection-actions">
           {items.length > 0 && <button type="button" className="primary-button" onClick={() => playTrack(items[0], 0, { context: items })}><Play size={17} fill="currentColor"/> Play all</button>}
           {playlist && <button type="button" className="secondary-button" onClick={() => renamePlaylistTo(playlist)}><Pencil size={17}/> Rename</button>}
+          {playlist && <button type="button" className="secondary-button" onClick={() => deletePlaylistNow(playlist)}><Trash2 size={17}/> Delete</button>}
           {playlist && ROOM_ID && playlist.ownerId === session?.user?.id && <button type="button" className="secondary-button" onClick={() => togglePlaylistSharing(playlist)}><Users size={17}/> {playlist.roomId ? 'Stop sharing' : 'Share with partner'}</button>}
         </div></div></header>
       {isLibrary && <section className="section-block">{Heading('COLLECTIONS', 'Your playlists', <button type="button" className="text-button" onClick={createPlaylist}>New playlist</button>)}

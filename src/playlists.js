@@ -1,7 +1,7 @@
 // Playlists live in Supabase (pw_personal_playlists + pw_personal_playlist_tracks). A playlist
 // with room_id set is shared with the other member of that Together room; RLS enforces who
 // can see or change what, so this module only shapes rows for the app. Both room members can
-// rename a shared playlist and add or remove its songs; only the creator can share or unshare it.
+// rename or delete a shared playlist and add or remove its songs; only the creator can share or unshare it.
 
 const LEGACY_KEY = 'pw-playlists';
 const thumb = id => `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
@@ -39,6 +39,11 @@ export async function renamePlaylist(supabase, playlistId, name) {
 
 export async function removePlaylistTrack(supabase, playlistId, videoId) {
   return supabase.from('pw_personal_playlist_tracks').delete().eq('playlist_id', playlistId).eq('video_id', videoId);
+}
+
+// Songs go too (ON DELETE CASCADE). A shared playlist disappears for both room members.
+export async function deletePlaylist(supabase, playlistId) {
+  return supabase.from('pw_personal_playlists').delete().eq('id', playlistId);
 }
 
 export async function setPlaylistRoom(supabase, playlistId, roomId) {
