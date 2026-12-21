@@ -90,7 +90,7 @@ const [loginError, setLoginError] = useState('');
   const [recent, setRecent] = useState(() => readStore('pw-recent', []));
   // Playlists come from Supabase once signed in; shared ones belong to the Together room.
   const [playlists, setPlaylists] = useState([]);
-  const [activeView, setActiveView] = useState(() => readAppSnapshot().activeView || 'Home');
+  const [activeView, setActiveViewState] = useState(() => readAppSnapshot().activeView || 'Home');
   const [queueOpen, setQueueOpen] = useState(false);
   // queue: songs the user added (played first). played: this session's songs in order, for Previous.
   // playContext: the list the current song was picked from, one source of recommendations.
@@ -122,6 +122,8 @@ const [loginError, setLoginError] = useState('');
   const [shareActivity, setShareActivity] = useState(true);
   const [preferencesReady, setPreferencesReady] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Going to any page (even the one already open) closes Settings, so the page is what you see.
+  const setActiveView = view => { setSettingsOpen(false); setActiveViewState(view); };
   const [playbackPosition, setPlaybackPosition] = useState(() => Math.max(0, Number(readAppSnapshot().position) || 0));
   const [currentTime, setCurrentTime] = useState(() => Math.max(0, Number(readAppSnapshot().position) || 0));
   const [trackDuration, setTrackDuration] = useState(0);
