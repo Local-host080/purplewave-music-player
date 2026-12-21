@@ -60,7 +60,7 @@ const roomPosition = () => state.room.playback_position + (Date.now() - new Date
 
 function rejoinScenario() {
   // This device last saw the song at 40 s; the room moved on to 151 s, 20 s ago, and is still playing.
-  localStorage.setItem('purplewave-session-recovery-v1', JSON.stringify({
+  localStorage.setItem('purplewave-session-recovery-v1:d7556f6b-5b54-4fb0-a1fa-358c7d611e3f', JSON.stringify({
     current: { id: HELLO, title: 'Hello', artist: 'Adele', duration: '4:55' }, playing: true, position: 40, savedAt: Date.now(),
   }));
   state.room = { id: 'purplewave-private', current_video_id: HELLO, playback_position: 151, is_playing: true,
@@ -82,7 +82,7 @@ describe('rejoining Together Mode after a refresh', () => {
   it('keeps the title of the song already showing when the room confirms it', async () => {
     rejoinScenario();
     // A song outside the built-in list, as a search result is.
-    localStorage.setItem('purplewave-session-recovery-v1', localStorage.getItem('purplewave-session-recovery-v1').replace(HELLO, 'srch0000001'));
+    localStorage.setItem('purplewave-session-recovery-v1:d7556f6b-5b54-4fb0-a1fa-358c7d611e3f', localStorage.getItem('purplewave-session-recovery-v1:d7556f6b-5b54-4fb0-a1fa-358c7d611e3f').replace(HELLO, 'srch0000001'));
     state.room.current_video_id = 'srch0000001';
     mountWithPlayer();
     await waitFor(() => expect(document.body.textContent).toContain('Together room connected'));

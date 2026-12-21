@@ -76,10 +76,10 @@ describe('playback order', () => {
     app.next();
     const second = app.title();
     cleanup();
-    const saved = JSON.parse(localStorage.getItem('purplewave-session-recovery-v1') || '{}');
+    const saved = JSON.parse(localStorage.getItem('purplewave-session-recovery-v1:0f86bdcd-85bd-4f55-b91f-443ed3a5ef7b') || '{}');
     const reopened = await (async () => {
       const queue = (saved.queue || []).filter(t => t.title !== first);
-      localStorage.setItem('purplewave-session-recovery-v1', JSON.stringify({ ...saved, queue }));
+      localStorage.setItem('purplewave-session-recovery-v1:0f86bdcd-85bd-4f55-b91f-443ed3a5ef7b', JSON.stringify({ ...saved, queue }));
       return open();
     })();
     expect(reopened.title()).toBe(second);

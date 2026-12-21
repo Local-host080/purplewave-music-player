@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "node --test && vitest run src/App.test.jsx src/playbackOrder.test.jsx src/YoutubeDock.test.jsx src/useBackToClose.test.jsx src/DemoSources.test.jsx src/AdminSettings.test.jsx src/togetherRoom.test.jsx src/personalData.test.jsx src/youtubeLoadTracking.test.jsx src/iframeSelection.test.jsx src/recommendations.test.jsx src/recommendationQueue.test.jsx",
+    "test": "node --test && vitest run src/App.test.jsx src/playbackOrder.test.jsx src/YoutubeDock.test.jsx src/useBackToClose.test.jsx src/DemoSources.test.jsx src/AdminSettings.test.jsx src/togetherRoom.test.jsx src/personalData.test.jsx src/youtubeLoadTracking.test.jsx src/iframeSelection.test.jsx src/recommendations.test.jsx src/recommendationQueue.test.jsx src/accountIsolation.test.jsx",
     "preview": "vite preview"
   },
   "dependencies": {
