@@ -49,6 +49,11 @@ export function getRoomIdForUser(userId, supabaseUrl = import.meta.env?.VITE_SUP
   return roomsFor(supabaseUrl).find(([, ids]) => ids.includes(userId))?.[0] ?? null;
 }
 
+// The accounts of one room (used to tell the partner apart in Together Mode presence).
+export function getRoomMemberIds(roomId, supabaseUrl = import.meta.env?.VITE_SUPABASE_URL) {
+  return [...(roomsFor(supabaseUrl).find(([id]) => id === roomId)?.[1] ?? [])];
+}
+
 export function isAllowedRoomUser(userId, supabaseUrl = import.meta.env?.VITE_SUPABASE_URL) {
   return getRoomIdForUser(userId, supabaseUrl) !== null;
 }
