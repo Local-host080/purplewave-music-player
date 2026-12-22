@@ -168,14 +168,44 @@ export function uniqueTracks(tracks) {
   return tracks.filter(t => t?.id && !seen.has(t.id) && seen.add(t.id));
 }
 
+// One entry per song, however many uploads of it the list holds.
+const uniqueSongs = tracks => { const seen = new Set(); return uniqueTracks(tracks).filter(t => !seen.has(songKey(t)) && seen.add(songKey(t))); };
+
+// Search results with repeat uploads of a song by the same artist or channel set apart, not lost. Songs that
+// only share a title ("Hello" by two artists) stay separate.
+export function groupUploads(tracks) {
+  const seen = new Set();
+  const songs = [], others = [];
+  uniqueTracks(tracks).forEach(t => {
+    const key = `${artistKey(t)}|${songKey(t)}`;
+    (seen.has(key) ? others : songs).push(t);
+    seen.add(key);
+  });
+  return { songs, others };
+}
+
+// The account's own songs whose title or artist holds every word typed.
+export function matchOwnSongs(term, tracks, limit = 5) {
+  const plain = text => String(text || '').toLowerCase();
+  const words = plain(term).split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  return uniqueSongs(tracks.filter(t => !isPlaceholder(t) && words.every(word => plain(`${t.title} ${t.artist}`).includes(word)))).slice(0, limit);
+}
+
+// Not played recently, and not another upload of the seed or of a recently played song.
+const freshFor = (seed, pool, recentIds) => {
+  const recent = new Set(recentIds);
+  const heard = new Set(pool.filter(t => recent.has(t.id)).concat(seed || []).map(songKey));
+  return t => !recent.has(t.id) && !heard.has(songKey(t));
+};
+
 // Picks the song to play after `seed` from `pool`. Skips the seed, unavailable videos and anything
-// played recently; if that leaves nothing, recently played songs are allowed again (never the seed).
+// played recently (also as another upload); if that leaves nothing, recently played songs are allowed again (never the seed).
 // Shuffle picks at random among the best few instead of always the best.
 export function pickNext({ seed, pool, profile, recentIds = [], unavailableIds = [], shuffle = false, random = Math.random }) {
   const blocked = new Set(unavailableIds);
   const usable = uniqueTracks(pool).filter(t => t.id !== seed?.id && !blocked.has(t.id));
-  const recent = new Set(recentIds);
-  const fresh = usable.filter(t => !recent.has(t.id));
+  const fresh = usable.filter(freshFor(seed, pool, recentIds));
   const choices = (fresh.length ? fresh : usable)
     .map((track, index) => ({ track, index, score: scoreCandidate(track, { seed, profile }) }))
     .sort((a, b) => b.score - a.score || a.index - b.index);
@@ -187,8 +217,8 @@ export function pickNext({ seed, pool, profile, recentIds = [], unavailableIds =
 
 // Whether the pool has enough songs that fit `seed` that a YouTube search is not needed yet.
 export function hasRelatedCandidates({ seed, pool, profile, recentIds = [] }) {
-  const recent = new Set(recentIds);
-  return pool.filter(t => t.id !== seed?.id && !recent.has(t.id) && scoreCandidate(t, { seed, profile }) >= 3).length >= 2;
+  const isFresh = freshFor(seed, pool, recentIds);
+  return pool.filter(t => t.id !== seed?.id && isFresh(t) && scoreCandidate(t, { seed, profile }) >= 3).length >= 2;
 }
 
 // Changes the order of equally good songs from day to day, so Home is not the same eight songs for weeks.
@@ -202,7 +232,8 @@ export function planHomeQueries(profile, seed, day = '') {
   if (profile.isNew) return styles.map(style => ({ section: 'made', query: styleQuery(style), style }))
     .sort((a, b) => (day ? dayRank(day, a.query) - dayRank(day, b.query) : 0)).slice(0, 3);
   const queries = [];
-  const [top, second] = profile.artists;
+  const [top, ...rest] = profile.artists;
+  const second = rest[dayRank(day, 'artist') % Math.min(3, rest.length || 1)]; // a different one of the next three each day
   if (top) queries.push({ section: 'made', query: artistQuery({ artist: top.name }) });
   const seedKey = artistKey(seed);
   if (seed && seedKey && seedKey !== top?.key) queries.push({ section: 'because', query: artistQuery(seed) });
@@ -210,8 +241,10 @@ export function planHomeQueries(profile, seed, day = '') {
   if (discovery === 'familiar') return queries;
   const style = styles.length ? styles[dayRank(day, 'style') % styles.length] : null;
   const guess = profile.categories[0]?.name;
-  if (style) queries.push({ section: 'discover', query: `new ${styleQuery(style)}`, style });
-  else queries.push({ section: 'discover', query: guess ? `new ${guess} songs` : 'new music this week', guess });
+  // Worded differently from day to day: the same words bring back the same dozen songs.
+  const word = day ? ['new', 'best', 'latest', 'popular'][dayRank(day, 'word') % 4] : 'new';
+  if (style) queries.push({ section: 'discover', query: `${word} ${styleQuery(style)}`, style });
+  else queries.push({ section: 'discover', query: guess ? `${word} ${guess} songs` : 'new music this week', guess });
   return queries;
 }
 
@@ -225,7 +258,6 @@ export function buildHomeSections({ profile, history = [], favorites = [], searc
   const sources = searched.sources || [];
   const known = new Set(profile.artists.map(a => a.key));
   const recent = new Set(profile.recentIds);
-  const uniqueSongs = tracks => { const seen = new Set(); return uniqueTracks(tracks).filter(t => !seen.has(songKey(t)) && seen.add(songKey(t))); };
   const chosen = profile.taste.styles.map(styleCategory);
   // Recently played songs go last rather than away.
   const rank = (tracks, seed) => uniqueSongs(tracks)
@@ -295,13 +327,47 @@ export function buildHomeSections({ profile, history = [], favorites = [], searc
   };
 }
 
+// Up to three mixes from the account's top artists and three from its styles (chosen first, then guessed).
+export function planMixes(home, profile) {
+  if (home.isNew) return [];
+  const names = new Map(home.artists.map(a => [a.key, a.name]));
+  const artistMixes = home.artists.slice(0, 3).map(({ key, name }) => {
+    const alongside = relatedArtists(profile, key).map(k => names.get(k)).filter(Boolean).slice(0, 2);
+    return { id: `mix:artist:${key}`, kind: 'artist', key, title: `${name} mix`, query: artistQuery({ artist: name }),
+      why: `Because you play or like ${name}${alongside.length ? `, with ${joinNames(alongside)} from the same listening sessions` : ''}.` };
+  });
+  const styleMixes = home.categories.slice(0, 3).map(({ name: key }) => {
+    const style = STYLES.find(([label]) => styleCategory(label) === key);
+    const label = style?.[0] || key[0].toUpperCase() + key.slice(1);
+    return { id: `mix:style:${key}`, kind: 'style', key, title: `${label} mix`, query: style?.[1] || `${key} songs`,
+      why: profile.taste.styles.includes(label) ? `Because you chose ${label}.` : 'A style guessed from the titles of songs you play.' };
+  });
+  return [...artistMixes, ...styleMixes];
+}
+
+// The songs of a mix: two that are new to the account for each one it already knows; just played ones last.
+export function buildMix({ mix, profile, favorites = [], history = [], searched = [], day = '', limit = 20 }) {
+  const recent = new Set(profile.recentIds);
+  const near = new Set([mix.key, ...relatedArtists(profile, mix.key)]);
+  const fits = t => (mix.kind === 'artist' ? !isLabel(t) && near.has(artistKey(t)) : categoriesOf(t).includes(mix.key));
+  const order = tracks => tracks.map((t, i) => ({ t, at: (recent.has(t.id) ? 2 ** 33 : 0) + (day ? dayRank(day, t.id) : i) })).sort((a, b) => a.at - b.at).map(x => x.t);
+  const own = uniqueSongs([...favorites, ...history.filter(row => !isPlaceholder(row) && !profile.ignoredIds.has(row.id))]);
+  const ownKeys = new Set(own.map(songKey));
+  const known = order(own.filter(fits));
+  const fresh = order(uniqueSongs(searched).filter(t => !ownKeys.has(songKey(t))));
+  const tracks = [];
+  while (tracks.length < limit && (known.length || fresh.length)) tracks.push(...fresh.splice(0, 2), ...known.splice(0, 1));
+  return tracks.slice(0, limit);
+}
+
 // A small persistent cache for recommendation searches, so reloads do not spend quota again.
 export function createSearchCache({ storage = globalThis.localStorage, key = 'pw-rec-search-cache-v1', ttlMs = 12 * 3600 * 1000, max = 40, now = () => Date.now() } = {}) {
   const read = () => { try { return JSON.parse(storage?.getItem(key)) || {}; } catch { return {}; } };
   return {
-    get(query) {
+    // stale: also an expired answer, for when YouTube cannot give a new one.
+    get(query, { stale = false } = {}) {
       const hit = read()[query.toLowerCase()];
-      return hit && hit.at + ttlMs > now() ? hit.tracks : null;
+      return hit && (stale || hit.at + ttlMs > now()) ? hit.tracks : null;
     },
     set(query, tracks) {
       const all = read();

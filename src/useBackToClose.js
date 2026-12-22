@@ -6,7 +6,7 @@ const MARK = 'pwOverlay';
 export function useBackToClose(open, close) {
   useEffect(() => {
     if (!open) return;
-    if (!window.history.state?.[MARK]) window.history.pushState({ [MARK]: true }, '');
+    if (!window.history.state?.[MARK]) window.history.pushState({ ...window.history.state, [MARK]: true }, '');
     const onPop = () => close();
     window.addEventListener('popstate', onPop);
     return () => {
