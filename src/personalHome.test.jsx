@@ -78,7 +78,8 @@ const many = (prefix, artist, n = 6) => Array.from({ length: n }, (_, i) => song
 const ARIJIT = many('ar', 'Arijit Singh'), WEEKND = many('wk', 'The Weeknd'), ADELE = many('ad', 'Adele');
 const FRESH = ['One', 'Two', 'Three', 'Four', 'Five', 'Six'].map((n, i) => song(`fr${i}`, `Fresh ${n}`, `Newcomer ${n}`));
 const LOFI = many('lo', 'Lofi House'), PARTY = many('pa', 'Party House');
-const SEARCHES = { 'arijit singh songs': ARIJIT, 'the weeknd songs': WEEKND, 'adele songs': ADELE, 'new music this week': FRESH, 'lofi songs': LOFI, 'party songs': PARTY, 'new lofi songs': FRESH };
+const SEARCHES = { 'arijit singh songs': ARIJIT, 'the weeknd songs': WEEKND, 'adele songs': ADELE, 'new music this week': FRESH, 'lofi songs': LOFI, 'party songs': PARTY, 'new lofi songs': FRESH,
+  yellow: [song('y1', 'Coldplay - Yellow (Official Video)', 'Coldplay'), song('y2', 'Yellow (Lyrics)', 'Coldplay'), song('y3', 'Yellow (Live)', 'Coldplay'), song('y4', 'Yellow', 'Some Cover Band')] };
 
 afterEach(() => {
   cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); delete window.YT; localStorage.clear();
@@ -94,12 +95,13 @@ const deferred = () => { let open; const promise = new Promise(r => { open = r; 
 
 async function open(uid, { youtube = 'ok' } = {}) {
   env.uid = uid;
+  const net = { youtube };
   const searches = [], held = {};
   vi.stubGlobal('fetch', vi.fn(async url => {
     const q = new URL(String(url)).searchParams.get('q')?.toLowerCase();
     if (q) searches.push(q);
     if (held[q]) await held[q].promise;
-    if (youtube === 'down') throw new Error('offline');
+    if (net.youtube === 'down') throw new Error('offline');
     const items = (SEARCHES[q] || []).map(t => ({ id: { videoId: t.id }, snippet: { title: t.title, channelTitle: t.artist, thumbnails: {} } }));
     return { ok: true, status: 200, json: async () => ({ items }) };
   }));
@@ -113,7 +115,15 @@ async function open(uid, { youtube = 'ok' } = {}) {
   const section = title => [...c.querySelectorAll('.home-view .section-block')].find(s => s.querySelector('h2')?.textContent === title);
   const songs = title => [...(section(title)?.querySelectorAll('.rail-card strong, .track-name strong') || [])].map(n => n.textContent);
   const button = (text, root = c) => [...root.querySelectorAll('button')].find(b => b.textContent.trim() === text);
-  return { c, searches, held, section, songs, button, text: () => c.querySelector('.content-scroll')?.textContent || '', note: title => section(title)?.querySelector('.section-note')?.textContent || '' };
+  const onTop = () => [...c.querySelectorAll('.home-hero-title, .quick-pick strong')].map(n => n.textContent);
+  const search = async term => {
+    const input = c.querySelector('.search-box input');
+    fireEvent.change(input, { target: { value: term } });
+    fireEvent.submit(input.closest('form'));
+    await settle();
+  };
+  const rows = root => [...(root || c).querySelectorAll('.track-row .track-name strong')].map(n => n.textContent);
+  return { c, net, searches, held, section, songs, button, onTop, search, rows, title: () => c.querySelector('.content-scroll h1')?.textContent, text: () => c.querySelector('.content-scroll')?.textContent || '', note: title => section(title)?.querySelector('.section-note')?.textContent || '' };
 }
 async function switchTo(uid) {
   await act(async () => { env.uid = uid; env.listeners.forEach(cb => cb(uid ? 'SIGNED_IN' : 'SIGNED_OUT', uid ? { user: { id: uid, user_metadata: env.users[uid] || {} } } : null)); });
@@ -153,7 +163,8 @@ describe('an account with favourites and history', () => {
     const app = await open(A);
     await waitFor(() => expect(app.songs('Made for you')).toContain('Arijit Singh tune 2'));
     expect(app.songs('Your favourites')).toEqual(['Arijit Singh tune 0']);
-    expect(app.songs('Recently played')).toEqual(['The Weeknd tune 0', 'Arijit Singh tune 1']); // once each
+    expect(app.onTop()).toEqual(['The Weeknd tune 0', 'Arijit Singh tune 1', 'Arijit Singh tune 0']); // latest plays, once each, then likes
+    expect(app.section('Played earlier')).toBeUndefined(); // nothing left that is not already on top
     const made = app.songs('Made for you');
     expect(new Set(made).size).toBe(made.length);
     ['Arijit Singh tune 0', 'Arijit Singh tune 1', 'The Weeknd tune 0'].forEach(known => expect(made).not.toContain(known));
@@ -281,7 +292,7 @@ describe('two accounts on one device', () => {
     await settle();
     expect(app.text()).not.toContain('Adele');
     expect(app.text()).not.toContain('Arijit');
-    expect(app.songs('Recently played')).toEqual(['The Weeknd tune 0']);
+    expect(app.onTop()).toEqual(['The Weeknd tune 0']);
   });
 
   it('a slow YouTube answer for the old account is dropped', async () => {
@@ -361,5 +372,190 @@ describe('music from the room partner', () => {
     await switchTo(B);
     expect(from(app)).toBeUndefined();
     expect(app.text()).not.toContain('The Weeknd');
+  });
+});
+
+describe('Search', () => {
+  const YELLOW = ['Coldplay - Yellow (Official Video)', 'Yellow (Live)', 'Yellow'];
+
+  it('sets repeat uploads apart, keeps live versions and covers, and can show everything', async () => {
+    const app = await open(A);
+    await app.search('yellow');
+    expect(app.rows()).toEqual(YELLOW);
+    expect(app.text()).toContain('3 songs from YouTube');
+    fireEvent.click(app.button('Show 1 other upload of these songs'));
+    expect(app.rows()).toEqual([...YELLOW, 'Yellow (Lyrics)']);
+  });
+
+  it('says it is searching, then that nothing matched', async () => {
+    const app = await open(A);
+    app.held['no such song'] = deferred();
+    await app.search('no such song');
+    expect(app.c.querySelector('.home-greeting p').textContent).toBe('Searching YouTube...');
+    app.held['no such song'].open();
+    await settle();
+    expect(app.text()).toContain('No results found');
+    expect(app.c.querySelector('.home-greeting p').textContent).toBe('Nothing on YouTube matched.');
+  });
+
+  it('finds the account\'s own songs even when YouTube is down, and only its own', async () => {
+    env.db.pw_favorites = [...favs(A, [ADELE[0]]), ...favs(B, [ADELE[1]])];
+    env.db.pw_listening_history = plays(A, [ADELE[2], ARIJIT[0]]);
+    const app = await open(A, { youtube: 'down' });
+    await app.search('adele TUNE');
+    expect(app.text()).toContain('Could not reach YouTube');
+    expect(app.rows(app.section('In your library'))).toEqual(['Adele tune 0', 'Adele tune 2']);
+  });
+
+  it('comes back after a reload without another YouTube request, for that account only', async () => {
+    let app = await open(A);
+    await app.search('yellow');
+    await act(async () => { window.dispatchEvent(new Event('pagehide')); });
+    cleanup();
+    app = await open(A);
+    expect(app.title()).toContain('yellow');
+    expect(app.rows()).toEqual(YELLOW);
+    expect(app.searches).toEqual([]);
+    await switchTo(B);
+    expect(app.c.textContent).not.toContain('Yellow');
+    expect(app.c.querySelector('.search-box input').value).toBe('');
+  });
+
+  it('an artist Home already looked up opens without spending another search', async () => {
+    env.db.pw_listening_history = plays(A, [ARIJIT[0]]);
+    const app = await open(A);
+    await waitFor(() => expect(app.searches).toContain('arijit singh songs'));
+    const before = app.searches.length;
+    fireEvent.click(app.c.querySelector('.artist-chip'));
+    await settle();
+    expect(app.rows()).toContain('Arijit Singh tune 3');
+    expect(app.searches).toHaveLength(before);
+  });
+});
+
+describe('moving around', () => {
+  const back = () => act(async () => { window.history.back(); await new Promise(r => setTimeout(r, 40)); });
+
+  it('Back goes to the page before, with the search still there', async () => {
+    const app = await open(A);
+    await app.search('yellow');
+    fireEvent.click(app.button('Explore'));
+    expect(app.title()).toBe('Explore');
+    await back();
+    expect(app.rows()).toHaveLength(3);
+    await back();
+    expect(app.title()).toMatch(/^Good /);
+  });
+
+  it('Back never opens a page of the account that was signed in before', async () => {
+    env.db.pw_personal_playlists = [playlist('private', A, null, [ADELE[0]])];
+    const app = await open(A);
+    fireEvent.click([...app.c.querySelectorAll('.playlist-nav .nav-link')][0]);
+    fireEvent.click(app.button('Explore'));
+    await switchTo(B);
+    await back();
+    expect(app.c.textContent).not.toContain('Adele tune');
+    expect(app.title()).toMatch(/^Good /);
+  });
+});
+
+describe('mixes', () => {
+  const mixRows = app => app.rows(app.c.querySelector('.library-view'));
+
+  it('open from Home with known and new songs, say why, and reuse Home\'s search', async () => {
+    env.db.pw_favorites = favs(A, [ARIJIT[0]]);
+    env.db.pw_listening_history = plays(A, [ARIJIT[1]]);
+    const app = await open(A);
+    await waitFor(() => expect(app.button('Arijit Singh mix')).toBeTruthy());
+    const before = app.searches.length;
+    fireEvent.click(app.button('Arijit Singh mix'));
+    await settle();
+    expect(app.title()).toBe('Arijit Singh mix');
+    expect(app.c.querySelector('.top-greeting strong').textContent).toBe('Arijit Singh mix');
+    expect(app.c.textContent).not.toContain('mix:'); // the page's internal name
+    expect(app.text()).toContain('Because you play or like Arijit Singh.');
+    expect([...mixRows(app)].sort()).toEqual(ARIJIT.map(t => t.title)); // each once
+    expect(app.searches).toHaveLength(before);
+    expect(app.c.querySelector('.player-track strong').textContent).not.toContain('Arijit'); // opening does not play
+    fireEvent.click(app.button('Play all'));
+    expect(app.c.querySelector('.player-track strong').textContent).toBe(mixRows(app)[0]);
+  });
+
+  it('without YouTube hold only known songs and say so; Try again completes them', async () => {
+    env.db.pw_listening_history = plays(A, [ARIJIT[0], ARIJIT[1]]);
+    const app = await open(A, { youtube: 'down' });
+    fireEvent.click(app.button('Arijit Singh mix'));
+    await settle();
+    expect(app.text()).toContain('this mix has only songs you know');
+    expect(mixRows(app)).toHaveLength(2);
+    app.net.youtube = 'ok';
+    fireEvent.click(app.button('Try again'));
+    await waitFor(() => expect(mixRows(app)).toHaveLength(6));
+  });
+
+  it('are not offered to a new account', async () => {
+    expect((await open(A)).section('Your mixes')).toBeUndefined();
+  });
+});
+
+describe('when YouTube stops answering', () => {
+  it('Home shows its earlier picks and says so', async () => {
+    env.db.pw_listening_history = plays(A, [ARIJIT[0]]);
+    const app = await open(A);
+    await waitFor(() => expect(app.songs('Made for you')).toContain('Arijit Singh tune 1'));
+    cleanup();
+    vi.setSystemTime(new Date(2026, 11, 22, 23, 50)); // the same day, but past the 12 hour cache
+    localStorage.setItem('pw-rec-search-cache-v1', localStorage.getItem('pw-rec-search-cache-v1').replace(/"at":\d+/g, '"at":1'));
+    const later = await open(A, { youtube: 'down' });
+    await waitFor(() => expect(later.text()).toContain('some picks are from earlier'));
+    expect(later.songs('Made for you')).toContain('Arijit Singh tune 1');
+  });
+});
+
+describe('song actions and Library', () => {
+  it('a song card on Home can be liked, queued and added to a playlist without playing it', async () => {
+    env.db.pw_listening_history = plays(A, [ARIJIT[0]]);
+    env.db.pw_personal_playlists = [playlist('Evening', A, null, [])];
+    const app = await open(A);
+    await waitFor(() => expect(app.songs('Made for you')).toContain('Arijit Singh tune 1'));
+    const playing = () => app.c.querySelector('.player-track strong').textContent;
+    const before = playing();
+    const menu = async item => {
+      fireEvent.click(app.section('Made for you').querySelector('[aria-label="More options for Arijit Singh tune 1"]'));
+      fireEvent.click(app.button(item));
+      await settle();
+    };
+    await menu('Add to queue');
+    expect(app.c.textContent).toContain('Added to queue');
+    await menu('Add to queue');
+    expect(app.c.textContent).toContain('Moved to the end of the queue');
+    await menu('Add to playlist');
+    fireEvent.click(app.button('Evening', app.c.querySelector('.playlist-picker')));
+    await settle();
+    expect(app.c.textContent).toContain('Added to Evening');
+    await menu('Add to playlist');
+    fireEvent.click(app.button('Evening', app.c.querySelector('.playlist-picker')));
+    await settle();
+    expect(app.c.textContent).toContain('Already in Evening');
+    await menu('Add to Liked Songs');
+    expect(env.db.pw_favorites.map(f => [f.user_id, f.video_id])).toEqual([[A, ARIJIT[1].id]]);
+    expect(playing()).toBe(before);
+  });
+
+  it('Liked Songs says it is loading, not that it is empty, and offers a retry when loading failed', async () => {
+    const gate = deferred();
+    env.hold[`${A}:pw_favorites:select`] = gate.promise;
+    env.fail = { pw_favorites: true };
+    const app = await open(A);
+    fireEvent.click(app.c.querySelectorAll('.sidebar nav')[1].querySelector('button'));
+    expect(app.text()).toContain('Loading your music');
+    expect(app.text()).not.toContain('0 songs');
+    gate.open();
+    await settle();
+    expect(app.text()).toContain('could not be loaded');
+    expect(app.text()).not.toContain('No liked songs yet');
+    env.fail = {}; env.hold = {};
+    fireEvent.click(app.button('Try again'));
+    await waitFor(() => expect(app.text()).toContain('No liked songs yet'));
   });
 });

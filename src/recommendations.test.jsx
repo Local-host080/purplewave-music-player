@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { artistKey, artistQuery, buildTasteProfile, buildHomeSections, categoriesOf, createSearchCache, hasRelatedCandidates, pickNext, planHomeQueries, relatedArtists, isLabel, songKey, tasteFor } from './recommendations.js';
+import { artistKey, artistQuery, buildTasteProfile, buildHomeSections, categoriesOf, createSearchCache, hasRelatedCandidates, pickNext, planHomeQueries, relatedArtists, isLabel, songKey, tasteFor, groupUploads, matchOwnSongs, planMixes, buildMix } from './recommendations.js';
 
 const at = minutesAgo => new Date(Date.UTC(2026, 11, 18, 12, 0) - minutesAgo * 60000).toISOString();
 const t = (id, title, artist, extra = {}) => ({ id: id.padEnd(11, 'x'), title, artist, ...extra });
@@ -201,5 +201,59 @@ describe('recommendation quality', () => {
     expect(tasteFor(null)).toEqual({ styles: [], discovery: 'balanced' });
     expect(tasteFor({ user_metadata: { music_taste: { styles: ['Party', 'nonsense', 3], discovery: 'x' } } })).toEqual({ styles: ['Party'], discovery: 'balanced' });
     expect(tasteFor({ user_metadata: { music_taste: { styles: 'Party' } } }).styles).toEqual([]);
+  });
+});
+
+describe('discovery', () => {
+  const many = (prefix, artist, n = 6) => Array.from({ length: n }, (_, i) => t(`${prefix}${i}`, `${artist} tune ${i}`, artist));
+
+  it('Next does not play another upload of the song that just ended, or of one just heard', () => {
+    const yellow = t('y1', 'Coldplay - Yellow (Official Video)', 'Coldplay'), again = t('y2', 'Yellow (Lyrics)', 'Coldplay'), clocks = t('c1', 'Clocks', 'Coldplay');
+    const profile = buildTasteProfile({ history: history([yellow]) });
+    expect(pickNext({ seed: yellow, pool: [again, clocks], profile }).id).toBe(clocks.id);
+    expect(pickNext({ seed: clocks, pool: [yellow, again, arijit[0]], profile, recentIds: [yellow.id] }).id).toBe(arijit[0].id);
+    expect(pickNext({ seed: yellow, pool: [again], profile }).id).toBe(again.id); // better than silence
+  });
+
+  it('search results keep same-titled songs by different artists apart', () => {
+    const adele = t('h1', 'Hello', 'Adele'), lionel = t('h2', 'Hello', 'Lionel Richie'), lyrics = t('h3', 'Hello (Lyrics)', 'Adele - Topic');
+    expect(groupUploads([adele, lionel, lyrics, adele])).toEqual({ songs: [adele, lionel], others: [lyrics] });
+  });
+
+  it('own songs match on every word, in any order, and never on a placeholder', () => {
+    expect(matchOwnSongs('arijit kesariya', arijit).map(x => x.title)).toEqual(['Kesariya']);
+    expect(matchOwnSongs('  ', arijit)).toEqual([]);
+    expect(matchOwnSongs('shared', [t('s1', 'Shared YouTube song', 'PurpleWave Together')])).toEqual([]);
+  });
+
+  it('discovery searches and the second artist vary over a week, always within three searches', () => {
+    const rows = history([arijit[0], arijit[0], arijit[0], weeknd[0], t('a', 'Hello', 'Adele'), t('d', 'Halo', 'Beyonce')]);
+    const profile = buildTasteProfile({ history: rows });
+    const week = Array.from({ length: 7 }, (_, i) => planHomeQueries(profile, rows[0], new Date(2026, 11, 20 + i).toDateString()));
+    expect(week.every(plan => plan.length === 3)).toBe(true);
+    expect(new Set(week.map(plan => plan[1].query)).size).toBeGreaterThan(1);
+    const styled = buildTasteProfile({ history: rows, taste: { styles: ['Party'], discovery: 'balanced' } });
+    expect(new Set(Array.from({ length: 7 }, (_, i) => planHomeQueries(styled, rows[0], new Date(2026, 11, 20 + i).toDateString())[2].query)).size).toBeGreaterThan(1);
+  });
+
+  it('mixes come from top artists and styles, and say which styles are guesses', () => {
+    const rows = history([arijit[0], weeknd[0], t('l1', 'Lofi evening', 'Adele')]);
+    const profile = buildTasteProfile({ history: rows, taste: { styles: ['Party'], discovery: 'balanced' } });
+    const mixes = planMixes(buildHomeSections({ profile, history: rows, lastPlayed: rows[0] }), profile);
+    expect(mixes).toHaveLength(5);
+    expect(mixes.find(m => m.title === 'Party mix').why).toBe('Because you chose Party.');
+    expect(mixes.find(m => m.title === 'Lo-fi mix').why).toContain('guessed');
+    expect(mixes.find(m => m.title === 'Arijit Singh mix').why).toContain('The Weeknd from the same listening sessions');
+  });
+
+  it('a mix has no repeats, mostly new songs, and puts just played ones last among the known', () => {
+    const rows = history([arijit[0]]);
+    const profile = buildTasteProfile({ history: rows, favorites: [arijit[1], weeknd[0]] });
+    const mix = { kind: 'artist', key: 'arijitsingh' };
+    const tracks = buildMix({ mix, profile, history: rows, favorites: [arijit[1], weeknd[0]], searched: [t('u1', 'Tum Hi Ho (Official Video)', 'Arijit Singh'), ...many('ar', 'Arijit Singh', 12)] });
+    expect(new Set(tracks.map(songKey)).size).toBe(tracks.length);
+    expect(tracks.map(x => x.id)).not.toContain(weeknd[0].id);
+    expect(tracks.findIndex(x => x.id === arijit[1].id)).toBeLessThan(tracks.findIndex(x => x.id === arijit[0].id));
+    expect(tracks).toHaveLength(14);
   });
 });
