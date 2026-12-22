@@ -161,3 +161,53 @@ describe('seek slider presses that are not seeks (Phase 5, W3)', () => {
     expect(app.slider().value).toBe('61');
   });
 });
+
+describe('YouTube player API that fails to load (Phase 5, W5)', () => {
+  async function openWithoutApi() {
+    state.mode = 'personal';
+    state.room = { id: 'purplewave-private', current_video_id: null, playback_position: 0, is_playing: false, command_seq: 0, updated_at: new Date().toISOString() };
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ items: [] }) })));
+    const view = render(<App />);
+    await waitFor(() => expect(document.querySelector('script[data-purplewave-youtube-api]')).not.toBeNull());
+    return view;
+  }
+
+  it('says the player could not load, and loads it again when the connection returns', async () => {
+    const view = await openWithoutApi();
+    const first = document.querySelector('script[data-purplewave-youtube-api]');
+    act(() => { first.dispatchEvent(new Event('error')); });
+    await waitFor(() => expect(view.container.querySelector('.youtube-player-message.error')?.textContent).toMatch(/could not load/i));
+    expect(document.querySelector('script[data-purplewave-youtube-api]')).toBeNull();
+    // A song tap clears song errors, but not this one: there is still no player to start.
+    fireEvent.click(view.container.querySelector('.primary-button'));
+    await settle();
+    expect(view.container.querySelector('.youtube-player-message.error')?.textContent).toMatch(/could not load/i);
+    expect(view.container.textContent).not.toContain('Tap to play');
+    act(() => { window.dispatchEvent(new Event('online')); });
+    const retry = document.querySelector('script[data-purplewave-youtube-api]');
+    expect(retry).not.toBeNull();
+    // The API arrives this time: one player is created and the message clears once it is ready.
+    const { yt, player } = fakePlayer();
+    let created = 0;
+    window.YT = { PlayerState: { UNSTARTED: -1, ENDED: 0, PLAYING: 1, PAUSED: 2, BUFFERING: 3, CUED: 5 }, Player: function Player(_, options) { created += 1; yt.events = options.events; return player; } };
+    act(() => { window.onYouTubeIframeAPIReady(); });
+    expect(created).toBe(1);
+    act(() => yt.events.onReady({ target: player }));
+    await waitFor(() => expect(view.container.querySelector('.youtube-player-message.error')).toBeNull());
+    // Further retry triggers do nothing once the player exists.
+    act(() => { window.dispatchEvent(new Event('online')); });
+    expect(document.querySelectorAll('script[data-purplewave-youtube-api]').length).toBe(1);
+    expect(created).toBe(1);
+  });
+
+  it('retries on its own after a while, without the user reloading', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await openWithoutApi();
+      act(() => { document.querySelector('script[data-purplewave-youtube-api]').dispatchEvent(new Event('error')); });
+      expect(document.querySelector('script[data-purplewave-youtube-api]')).toBeNull();
+      await act(async () => { vi.advanceTimersByTime(16000); });
+      expect(document.querySelector('script[data-purplewave-youtube-api]')).not.toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+});

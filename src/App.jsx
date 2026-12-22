@@ -140,6 +140,8 @@ const [loginError, setLoginError] = useState('');
   const [videoDisplayMode, setVideoDisplayMode] = useState('compact');
   const [youtubeDock, setYoutubeDock] = useState(() => readStore('pw-youtube-dock-v1', { left: null, top: null, hidden: false, side: 'right' }));
   const [playerError, setPlayerError] = useState('');
+  // The IFrame API script itself failed to load; kept apart from playerError, which each song tap clears.
+  const [playerApiFailed, setPlayerApiFailed] = useState(false);
   const [needsUserPlay, setNeedsUserPlay] = useState(false);
   const playbackDisplay = getPlaybackDisplayState({ playing, needsUserPlay });
   const [remoteSeekRequest, setRemoteSeekRequest] = useState(null);
@@ -593,6 +595,7 @@ useEffect(() => {
           diagnosticsRef.current?.record('youtube', 'player-ready', { videoId: current?.id || null });
           setPlayerReady(true);
           setPlayerError('');
+          setPlayerApiFailed(false);
           event.target.setVolume(muted ? 0 : volume);
           // The load effect below cues the current track. Cueing here used the track from when the player was
           // created, which could be older than the one restored since.
@@ -642,10 +645,23 @@ useEffect(() => {
     });
   };
 
-  if (window.YT?.Player) {
-    createPlayer();
-  } else {
-    let script = document.querySelector('script[data-purplewave-youtube-api]');
+  // A script that fails to load (offline, blocked) left no player and no message, for good: it is now
+  // removed and loaded again when the connection returns, the tab is shown, or after a short wait.
+  let script = null;
+  let retryTimer = null;
+  const onScriptError = () => {
+    diagnosticsRef.current?.record('youtube', 'api-load-failed');
+    script?.remove();
+    script = null;
+    setPlayerApiFailed(true);
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(loadApiScript, 15000);
+  };
+  function loadApiScript() {
+    if (window.YT?.Player || youtubePlayerRef.current) return;
+    clearTimeout(retryTimer);
+    script?.removeEventListener('error', onScriptError);
+    script = document.querySelector('script[data-purplewave-youtube-api]');
     if (!script) {
       script = document.createElement('script');
       script.src = 'https://www.youtube.com/iframe_api';
@@ -653,6 +669,16 @@ useEffect(() => {
       script.dataset.purplewaveYoutubeApi = 'true';
       document.head.appendChild(script);
     }
+    script.addEventListener('error', onScriptError);
+  }
+  const retryWhenVisible = () => { if (document.visibilityState !== 'hidden' && !script) loadApiScript(); };
+
+  if (window.YT?.Player) {
+    createPlayer();
+  } else {
+    loadApiScript();
+    window.addEventListener('online', retryWhenVisible);
+    document.addEventListener('visibilitychange', retryWhenVisible);
     const previousReady = window.onYouTubeIframeAPIReady;
     window.onYouTubeIframeAPIReady = () => {
       previousReady?.();
@@ -661,6 +687,10 @@ useEffect(() => {
   }
 
   return () => {
+    clearTimeout(retryTimer);
+    script?.removeEventListener('error', onScriptError);
+    window.removeEventListener('online', retryWhenVisible);
+    document.removeEventListener('visibilitychange', retryWhenVisible);
     youtubePlayerRef.current?.destroy?.();
     youtubePlayerRef.current = null;
     lastLoadedVideoRef.current = null;
@@ -1845,7 +1875,7 @@ if (!session) {
 
       {queueOpen && <div className="queue-panel"><div className="queue-header"><strong>Up next</strong><button className="icon-button" aria-label="Close queue" onClick={() => setQueueOpen(false)}><X/></button></div><div className="now-playing-label">NOW PLAYING</div>{current && <div className="queue-current"><img src={thumb(current.id)} alt=""/><div><strong>{current.title}</strong><span>{current.artist}</span></div></div>}<div className="now-playing-label">NEXT IN QUEUE</div>{queue.filter(t => t.id !== current?.id).map(t=><div className="queue-entry" key={t.id}><button className="queue-item" onClick={() => playTrack(t)}><img src={thumb(t.id)} alt=""/><span>{t.title}<small>{t.artist}</small></span><Play size={15}/></button><button className="icon-button" aria-label={`Remove ${t.title} from queue`} onClick={() => setQueue(prev => prev.filter(q => q.id !== t.id))}><X size={15}/></button></div>)}{!queue.length && <p className="queue-note">Songs you add with the queue button play first.</p>}{upNextPreview && !queue.length && <><div className="now-playing-label">RECOMMENDED NEXT</div><button className="queue-item" onClick={() => playTrack(upNextPreview, 0, { auto: true })}><img src={upNextPreview.thumbnail || thumb(upNextPreview.id)} alt=""/><span>{upNextPreview.title}<small>{upNextPreview.artist}</small></span><Play size={15}/></button></>}</div>}
 
-      <YoutubeDock dock={youtubeDock} setDock={setYoutubeDock} mode={videoDisplayMode} setMode={setVideoDisplayMode} activeView={activeView} playerExpanded={playerExpanded} playerRef={playerRef} playerError={playerError} current={current} needsUserPlay={needsUserPlay} playing={playing} startRemotePlayback={startRemotePlayback} pointerDiagnostics={pointerDiagnosticsRef.current} diagnostics={diagnosticsRef.current} />
+      <YoutubeDock dock={youtubeDock} setDock={setYoutubeDock} mode={videoDisplayMode} setMode={setVideoDisplayMode} activeView={activeView} playerExpanded={playerExpanded} playerRef={playerRef} playerError={playerError || (playerApiFailed ? 'The YouTube player could not load. Check your connection; PurpleWave will try again.' : '')} current={current} needsUserPlay={needsUserPlay} playing={playing} startRemotePlayback={startRemotePlayback} pointerDiagnostics={pointerDiagnosticsRef.current} diagnostics={diagnosticsRef.current} />
 
       <div className={`player-bar ${playerExpanded ? 'expanded' : ''}`}>
         <i className="mini-progress" aria-hidden="true" style={{ width: `${Math.min(100, 100 * currentTime / Math.max(1, trackDuration || parseDuration(current?.duration) || 1))}%` }}/>
