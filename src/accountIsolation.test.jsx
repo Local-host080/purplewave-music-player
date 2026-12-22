@@ -290,7 +290,7 @@ describe('favourites', () => {
 describe('Together room songs', () => {
   it('are not added to personal listening history; songs picked on this device are', async () => {
     expect(isAllowedRoomUser(ROOM_USER, TEST_URL)).toBe(true);
-    env.room = { id: 'purplewave-private', current_video_id: 'roomSong001', playback_position: 5, is_playing: true,
+    env.room = { id: 'purplewave-testers', current_video_id: 'roomSong001', playback_position: 5, is_playing: true,
       command_seq: 10, command_id: 'c10', command_by: 'partner', command_type: 'track', updated_at: new Date().toISOString() };
     const app = mount();
     await signInAs(app, 'room@test.local');
