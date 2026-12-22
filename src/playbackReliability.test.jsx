@@ -78,6 +78,54 @@ async function openTogether() {
   return { ...view, yt, player, slider };
 }
 
+describe('Together seek echo (Phase 5, W3)', () => {
+  it('a seek is applied once even when the Realtime echo arrives before the publish answer', async () => {
+    const app = await openTogether();
+    app.yt.seeks.length = 0;
+    state.holdRpc = true;
+    fireEvent.pointerDown(app.slider());
+    fireEvent.change(app.slider(), { target: { value: '120' } });
+    fireEvent.pointerUp(app.slider());
+    expect(app.yt.seeks).toEqual([120]);
+    await waitFor(() => expect(state.rpc.some(c => c.args.p_command_type === 'seek')).toBe(true));
+    const sent = state.rpc.find(c => c.args.p_command_type === 'seek');
+    // Playback moves on a little before the echo of this device's own command comes back.
+    act(() => { app.yt.time = 121.5; });
+    await act(async () => { state.handlers.postgres_changes({ new: { ...sent.row, updated_at: new Date(Date.now() - 1500).toISOString() } }); });
+    await act(async () => { sent.answer(); });
+    await settle();
+    expect(app.yt.seeks).toEqual([120]);
+  });
+
+  it('a song tap is not sent back to the start by its own early echo', async () => {
+    const app = await openTogether();
+    app.yt.seeks.length = 0;
+    state.holdRpc = true;
+    fireEvent.click(app.container.querySelector('.primary-button'));
+    await waitFor(() => expect(state.rpc.some(c => c.args.p_command_type === 'track')).toBe(true));
+    const sent = state.rpc.find(c => c.args.p_command_type === 'track');
+    const loads = app.yt.loads.length;
+    act(() => { app.yt.time = 3; });
+    await act(async () => { state.handlers.postgres_changes({ new: sent.row }); });
+    await act(async () => { sent.answer(); });
+    await settle();
+    expect(app.yt.seeks).toEqual([]);
+    expect(app.yt.loads.length).toBe(loads);
+  });
+
+  it('a partner command is still applied after this device has published one', async () => {
+    const app = await openTogether();
+    fireEvent.pointerDown(app.slider());
+    fireEvent.change(app.slider(), { target: { value: '60' } });
+    fireEvent.pointerUp(app.slider());
+    await settle();
+    const partner = { ...state.room, playback_position: 200, command_seq: state.room.command_seq + 1, command_id: 'partner-1', command_by: 'other', command_type: 'seek', is_playing: true, updated_at: new Date().toISOString() };
+    await act(async () => { state.handlers.postgres_changes({ new: partner }); });
+    await settle();
+    expect(app.yt.seeks.at(-1)).toBeGreaterThanOrEqual(200);
+  });
+});
+
 describe('seek slider presses that are not seeks (Phase 5, W3)', () => {
   it('pressing and releasing the slider without moving it does not seek', async () => {
     const app = await openTogether();

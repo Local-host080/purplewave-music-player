@@ -185,6 +185,9 @@ const [loginError, setLoginError] = useState('');
   const playbackIntentRef = useRef(false);
   const recoveryStateRef = useRef({});
   const lastRoomCommandSeqRef = useRef(-1);
+  // Room commands this device has sent and not yet seen come back. Their Realtime echo can arrive before
+  // the publish answer; this device has already applied them, so applying them again re-seeked (Phase 5).
+  const ownRoomCommandsRef = useRef(new Set());
   const roomControllerIdRef = useRef(null);
   const roomPlaybackCommandRef = useRef(null);
   const endedTransitionRef = useRef(new Set());
@@ -353,6 +356,10 @@ useEffect(() => {
       commandSeq: incomingSeq,
       commandId: row.command_id || null,
     };
+    if (row.command_id && ownRoomCommandsRef.current.delete(row.command_id)) {
+      diagnosticsRef.current?.record('together', 'room-state-ignored', { reason: 'own-command-echo', sequence: incomingSeq });
+      return;
+    }
 
     if (row.current_video_id) {
       activeVideoIdRef.current = row.current_video_id;
@@ -478,6 +485,7 @@ async function publishRoomCommand(track, position, shouldPlay, commandType) {
   }
   const requestStartedAt = performance.now();
   diagnosticsRef.current?.record('together', 'command-send', { commandId, commandType, videoId: track?.id || null, shouldPlay: Boolean(shouldPlay), position: Math.round(Number(position) || 0), roomReady });
+  ownRoomCommandsRef.current.add(commandId);
   const { data, error } = await supabase.rpc('pw_publish_room_command', {
     p_room_id: ROOM_ID,
     p_video_id: track?.id || null,
@@ -486,6 +494,8 @@ async function publishRoomCommand(track, position, shouldPlay, commandType) {
     p_command_type: commandType,
     p_command_id: commandId,
   });
+  // Answered: from here the sequence number keeps the echo out.
+  ownRoomCommandsRef.current.delete(commandId);
   if (error) {
     diagnosticsRef.current?.record('together', 'command-failed', { commandId, commandType, message: error.message });
     console.error(`Could not sync PurpleWave ${commandType}:`, error.message);
