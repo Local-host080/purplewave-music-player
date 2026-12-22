@@ -64,7 +64,7 @@ function fakePlayer() {
 }
 
 async function openTogether() {
-  state.room = { id: 'purplewave-private', current_video_id: HELLO, playback_position: 20, is_playing: true, command_seq: 5, command_id: 'c5', command_by: 'other', command_type: 'track', updated_at: new Date().toISOString() };
+  state.room = { id: 'purplewave-testers', current_video_id: HELLO, playback_position: 20, is_playing: true, command_seq: 5, command_id: 'c5', command_by: 'other', command_type: 'track', updated_at: new Date().toISOString() };
   const { yt, player } = fakePlayer();
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ items: [] }) })));
   window.YT = { PlayerState: { UNSTARTED: -1, ENDED: 0, PLAYING: 1, PAUSED: 2, BUFFERING: 3, CUED: 5 }, Player: function Player(_, options) { yt.events = options.events; return player; } };
@@ -165,7 +165,7 @@ describe('seek slider presses that are not seeks (Phase 5, W3)', () => {
 describe('YouTube player API that fails to load (Phase 5, W5)', () => {
   async function openWithoutApi() {
     state.mode = 'personal';
-    state.room = { id: 'purplewave-private', current_video_id: null, playback_position: 0, is_playing: false, command_seq: 0, updated_at: new Date().toISOString() };
+    state.room = { id: 'purplewave-testers', current_video_id: null, playback_position: 0, is_playing: false, command_seq: 0, updated_at: new Date().toISOString() };
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ items: [] }) })));
     const view = render(<App />);
     await waitFor(() => expect(document.querySelector('script[data-purplewave-youtube-api]')).not.toBeNull());

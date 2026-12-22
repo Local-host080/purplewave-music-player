@@ -6,7 +6,8 @@ import { loadPlaylists, createPlaylist as insertPlaylist, addPlaylistTrack, remo
 import { resolveYoutubePlaybackEvent, getPlaybackDisplayState, AUTOPLAY_CONFIRM_MS } from './youtubePlaybackEvents.js';
 import { recordPendingLoad, requestTrackedPlayerVideo, settlePendingLoad, classifyPlayerSample, readSampleVideoId } from './youtubeIframeSelection.js';
 import { choosePromptPlacement } from './iframePromptPlacement.js';
-import { claimRoomEndedEvent, checkRoom, nextRoomRetryDelay, ROOM_STATUS_TEXT } from './togetherMode.js';
+import { claimRoomEndedEvent, checkRoom, nextRoomRetryDelay, isCurrentRoomAcknowledgement, createRoomCommandQueue, createDriftMonitor, readRoomPlayback, roomPositionAt, serverClock,
+  ROOM_STATUS_TEXT, ROOM_COMMAND_TYPES, ROOM_COMMAND_TIMEOUT_MS, ROOM_POLL_MS, ROOM_REOPEN_MS, ROOM_TAKEOVER_MS, SEEK_TOLERANCE_S } from './togetherMode.js';
 import { createYouTubeProvider } from './providers/youtubeProvider.js';
 import { createYouTubeAdapter } from './providers/youtubeAdapter.js';
 import { createJioSaavnProvider } from './providers/jiosaavnProvider.js';
@@ -149,6 +150,7 @@ const [loginError, setLoginError] = useState('');
   const youtubePlayerRef = useRef(null);
   const lastLoadedVideoRef = useRef(null);
   const lastLoadStartRef = useRef(null);
+  const startedVideoRef = useRef(null); // the loaded video, once it has played: buffering later on is not a first load
   // The latest YouTube load or cue this app asked for (Phase D.3). Recorded only; nothing reads it yet.
   const pendingLoadRef = useRef(null);
   // A different video steadily playing in the YouTube player (Phase D.3) is only ever offered to the user:
@@ -177,6 +179,7 @@ const [loginError, setLoginError] = useState('');
   const requestPlayerVideo = (player, method, videoId, startSeconds) => {
     clearIframeCandidate();
     dismissedIframeVideoRef.current = null;
+    startedVideoRef.current = null;
     return requestTrackedPlayerVideo(pendingLoadRef, player, method, videoId, startSeconds, Date.now());
   };
   // The slider press in progress ({ moved }), or null: while held, the slider only previews until it is let go.
@@ -187,9 +190,25 @@ const [loginError, setLoginError] = useState('');
   const playbackIntentRef = useRef(false);
   const recoveryStateRef = useRef({});
   const lastRoomCommandSeqRef = useRef(-1);
-  // Room commands this device has sent and not yet seen come back. Their Realtime echo can arrive before
+  // Room commands this device has made and not yet seen come back. Their Realtime echo can arrive before
   // the publish answer; this device has already applied them, so applying them again re-seeked (Phase 5).
   const ownRoomCommandsRef = useRef(new Set());
+  // The newest partner row that arrived meanwhile. Only the server knows which came last, so it waits for
+  // this device's own answer and is applied only if it is the newer one.
+  const deferredRoomRowRef = useRef(null);
+  const [roomCommandQueue] = useState(createRoomCommandQueue); // one at a time, so they reach the server in order
+  // This device did something the room did not take (offline, a failed command, Personal Mode): the next
+  // room row is applied even if its sequence number is not new.
+  const roomOutOfSyncRef = useRef(false);
+  // Where the room's song is, from the latest command; null while a command of our own is on its way.
+  const roomPlaybackRef = useRef(null);
+  const applyRoomStateRef = useRef(null);
+  const reloadRoomRef = useRef(null);
+  const roomContextRef = useRef({});
+  roomContextRef.current = { mode: playbackMode, userId: session?.user?.id, ready: roomReady };
+  const [driftMonitor] = useState(createDriftMonitor);
+  const roomTickRef = useRef(null);
+  const endedWaitRef = useRef(null); // a song ended here and another device, or a reconnect, should move on
   const roomControllerIdRef = useRef(null);
   const roomPlaybackCommandRef = useRef(null);
   const endedTransitionRef = useRef(new Set());
@@ -304,6 +323,7 @@ useEffect(() => {
   let retryAttempt = 0;
   // Set when Supabase rejects the live room subscription; room reloads must not report "connected" then.
   let liveUpdatesFailed = false;
+  let subscribed = false;
 
   // Bounded: a hung lookup times out, and failures retry on a fixed schedule before reporting unavailable.
   const refreshRoomState = async () => {
@@ -333,6 +353,10 @@ useEffect(() => {
   const applyRoomState = (row) => {
     diagnosticsRef.current?.record('together', 'room-state-received', { commandId: row?.command_id || null, sequence: Number(row?.command_seq ?? 0), commandType: row?.command_type || null, videoId: row?.current_video_id || null, isPlaying: Boolean(row?.is_playing), updatedAt: row?.updated_at || null });
     if (!row || !active || playbackMode !== 'together') return;
+    if (row.id !== ROOM_ID || (row.command_type && !ROOM_COMMAND_TYPES.includes(row.command_type))) {
+      diagnosticsRef.current?.record('together', 'room-state-ignored', { reason: 'not-a-room-command' });
+      return;
+    }
     // Any authoritative row proves the room is reachable, including a duplicate of the row already
     // applied. Setting this only after the sequence checks left a reconnect's refresh stuck on
     // "Checking Together room..." until the next room command (#36).
@@ -347,23 +371,30 @@ useEffect(() => {
       diagnosticsRef.current?.record('together', 'room-state-ignored', { reason: 'stale-sequence', sequence: incomingSeq, latestSequence: lastRoomCommandSeqRef.current });
       return;
     }
-    if (incomingSeq === lastRoomCommandSeqRef.current && lastRoomCommandSeqRef.current !== -1) {
+    if (incomingSeq === lastRoomCommandSeqRef.current && lastRoomCommandSeqRef.current !== -1 && !roomOutOfSyncRef.current) {
       diagnosticsRef.current?.record('together', 'room-state-ignored', { reason: 'duplicate-sequence', sequence: incomingSeq });
       return;
     }
-    lastRoomCommandSeqRef.current = incomingSeq;
-    roomControllerIdRef.current = row.command_by || null;
-    roomPlaybackCommandRef.current = {
-      videoId: row.current_video_id || null,
-      commandSeq: incomingSeq,
-      commandId: row.command_id || null,
-    };
-    if (row.command_id && ownRoomCommandsRef.current.delete(row.command_id)) {
+    const ownEcho = Boolean(row.command_id) && ownRoomCommandsRef.current.has(row.command_id);
+    if (!ownEcho && ownRoomCommandsRef.current.size) {
+      diagnosticsRef.current?.record('together', 'room-state-deferred', { sequence: incomingSeq });
+      if (!(Number(deferredRoomRowRef.current?.command_seq) > incomingSeq)) deferredRoomRowRef.current = row;
+      return;
+    }
+    noteRoomCommand(row);
+    if (ownEcho) {
       diagnosticsRef.current?.record('together', 'room-state-ignored', { reason: 'own-command-echo', sequence: incomingSeq });
+      settleOwnCommand(row.command_id);
       return;
     }
 
     if (row.current_video_id) {
+      if (activeVideoIdRef.current !== row.current_video_id) {
+        // A new song, as if picked here: a next-song search still running is out of date, and a slider
+        // press begun on the old song is not a seek in this one.
+        playSerialRef.current += 1;
+        if (seekDragRef.current) seekDragRef.current.cancelled = true;
+      }
       activeVideoIdRef.current = row.current_video_id;
       // A song the partner chose is not this account's own listening (an echo of our own pick keeps it).
       if (localPickRef.current !== row.current_video_id) localPickRef.current = null;
@@ -380,12 +411,7 @@ useEffect(() => {
       }));
     }
 
-    const savedPosition = Math.max(0, Number(row.playback_position) || 0);
-    const updatedAtMs = row.updated_at ? new Date(row.updated_at).getTime() : 0;
-    const elapsedSinceUpdate = row.is_playing && updatedAtMs
-      ? Math.max(0, (Date.now() - updatedAtMs) / 1000)
-      : 0;
-    const targetPosition = savedPosition + elapsedSinceUpdate;
+    const targetPosition = roomPositionAt(readRoomPlayback(row), serverClock.now());
     setPlaybackPosition(targetPosition);
     // A room update can change the position without changing the video ID.
     // Keep an explicit remote seek request so the already-loaded player seeks too.
@@ -399,6 +425,9 @@ useEffect(() => {
     playbackIntentRef.current = Boolean(row.is_playing);
     setPlaying(Boolean(row.is_playing));
   };
+  applyRoomStateRef.current = applyRoomState;
+  // Without a live channel the reload waits: SUBSCRIBED does it.
+  reloadRoomRef.current = () => { if (active && subscribed) { retryAttempt = 0; refreshRoomState(); } };
 
   const connectRoom = async () => {
     const initial = await checkRoom(supabase.from('pw_room').select('*').eq('id', ROOM_ID).maybeSingle());
@@ -440,6 +469,7 @@ useEffect(() => {
       })
       .subscribe((status) => {
         diagnosticsRef.current?.record('together', 'channel-status', { status });
+        subscribed = status === 'SUBSCRIBED';
         if (status === 'SUBSCRIBED') {
           // Subscription success only confirms the channel, not that the room
           // exists or that we loaded its authoritative playback state.
@@ -454,6 +484,8 @@ useEffect(() => {
         } else if (status === 'CLOSED' && active) {
           setRoomReady(false);
           setRoomStatus(ROOM_STATUS_TEXT.disconnected);
+          clearTimeout(reopenTimer);
+          reopenTimer = setTimeout(openRoom, ROOM_REOPEN_MS);
         }
       });
 
@@ -461,14 +493,32 @@ useEffect(() => {
   };
 
   let roomChannel = null;
-  connectRoom().then((channel) => {
+  let reopenTimer = null;
+  const openRoom = () => connectRoom().then((channel) => {
     roomChannel = channel;
     if (!active && roomChannel) supabase.removeChannel(roomChannel);
   });
+  openRoom();
+
+  const pollTimer = setInterval(async () => {
+    if (!subscribed) return;
+    const result = await checkRoom(supabase.from('pw_room').select('*').eq('id', ROOM_ID).maybeSingle());
+    if (active && subscribed && result.row) applyRoomState(result.row);
+  }, ROOM_POLL_MS);
+  const onOffline = () => { setRoomReady(false); setRoomStatus(ROOM_STATUS_TEXT.disconnected); };
+  const onBack = () => { if (document.visibilityState !== 'hidden') reloadRoomRef.current(); };
+  window.addEventListener('offline', onOffline);
+  window.addEventListener('online', onBack);
+  document.addEventListener('visibilitychange', onBack);
 
   return () => {
     active = false;
     clearTimeout(retryTimer);
+    clearTimeout(reopenTimer);
+    clearInterval(pollTimer);
+    window.removeEventListener('offline', onOffline);
+    window.removeEventListener('online', onBack);
+    document.removeEventListener('visibilitychange', onBack);
     if (roomChannel) supabase.removeChannel(roomChannel);
   };
 }, [session?.user?.id, playbackMode]);
@@ -478,17 +528,60 @@ function makeRoomCommandId() {
   catch { return `pw-${Date.now()}-${Math.random().toString(36).slice(2)}`; }
 }
 
+// The latest command the server has put in order, whoever sent it.
+function noteRoomCommand(row) {
+  lastRoomCommandSeqRef.current = Number(row.command_seq ?? 0);
+  roomControllerIdRef.current = row.command_by || null;
+  roomPlaybackCommandRef.current = { videoId: row.current_video_id || null, commandSeq: lastRoomCommandSeqRef.current, commandId: row.command_id || null };
+  roomPlaybackRef.current = readRoomPlayback(row);
+  roomOutOfSyncRef.current = false;
+}
+
+// A command of this device was answered, came back or was dropped. After the last one, a partner row that
+// was waiting is applied if it is newer, and a device the room did not follow loads the room again.
+function settleOwnCommand(commandId) {
+  ownRoomCommandsRef.current.delete(commandId);
+  if (ownRoomCommandsRef.current.size) return;
+  const waiting = deferredRoomRowRef.current;
+  deferredRoomRowRef.current = null;
+  if (waiting) applyRoomStateRef.current?.(waiting);
+  if (roomOutOfSyncRef.current) reloadRoomRef.current?.();
+}
+
+// Where the room's song is now, or null when the room is not playing this video.
+function roomPositionFor(videoId) {
+  const room = roomPlaybackRef.current;
+  return playbackMode === 'together' && room && videoId && room.videoId === videoId ? roomPositionAt(room, serverClock.now()) : null;
+}
+
 async function publishRoomCommand(track, position, shouldPlay, commandType) {
   const commandId = makeRoomCommandId();
   const authorized = isAllowedRoomUser(session?.user?.id);
   if (!authorized || !roomReady) {
     diagnosticsRef.current?.record('together', 'command-skipped', { commandId, commandType, reason: authorized ? 'room-not-ready' : 'not-authorized' });
+    roomOutOfSyncRef.current = true;
     return;
   }
-  const requestStartedAt = performance.now();
-  diagnosticsRef.current?.record('together', 'command-send', { commandId, commandType, videoId: track?.id || null, shouldPlay: Boolean(shouldPlay), position: Math.round(Number(position) || 0), roomReady });
+  const userId = session.user.id;
+  const requestedAt = Date.now();
   ownRoomCommandsRef.current.add(commandId);
-  const { data, error } = await supabase.rpc('pw_publish_room_command', {
+  roomPlaybackRef.current = null;
+  const sent = await roomCommandQueue.enqueue({ userId, getContext: () => roomContextRef.current }, () => {
+    // The song played on while an earlier command was being sent.
+    const waited = shouldPlay ? (Date.now() - requestedAt) / 1000 : 0;
+    return sendRoomCommand(commandId, track, position + (waited < SEEK_TOLERANCE_S ? 0 : waited), shouldPlay, commandType);
+  });
+  if (roomContextRef.current.userId !== userId) return; // signed out meanwhile: this is another account's room
+  if (sent.skipped) roomOutOfSyncRef.current = true;
+  settleOwnCommand(commandId);
+}
+
+async function sendRoomCommand(commandId, track, position, shouldPlay, commandType) {
+  const userId = session.user.id;
+  const requestStartedAt = performance.now();
+  const sentAt = Date.now();
+  diagnosticsRef.current?.record('together', 'command-send', { commandId, commandType, videoId: track?.id || null, shouldPlay: Boolean(shouldPlay), position: Math.round(Number(position) || 0), roomReady });
+  const request = supabase.rpc('pw_publish_room_command', {
     p_room_id: ROOM_ID,
     p_video_id: track?.id || null,
     p_position: Math.max(0, Number(position) || 0),
@@ -496,13 +589,16 @@ async function publishRoomCommand(track, position, shouldPlay, commandType) {
     p_command_type: commandType,
     p_command_id: commandId,
   });
-  // Answered: from here the sequence number keeps the echo out.
-  ownRoomCommandsRef.current.delete(commandId);
+  const { data, error } = await (request.abortSignal && AbortSignal.timeout ? request.abortSignal(AbortSignal.timeout(ROOM_COMMAND_TIMEOUT_MS)) : request);
+  if (roomContextRef.current.userId !== userId) return {};
   if (error) {
     diagnosticsRef.current?.record('together', 'command-failed', { commandId, commandType, message: error.message });
     console.error(`Could not sync PurpleWave ${commandType}:`, error.message);
     setToast('Could not sync with your room partner');
-    return;
+    // Later commands were made on top of this one: drop them too and go back to what the room has.
+    roomCommandQueue.invalidate();
+    roomOutOfSyncRef.current = true;
+    return {};
   }
   const row = Array.isArray(data) ? data[0] : data;
   diagnosticsRef.current?.record('together', 'command-ack', {
@@ -513,14 +609,11 @@ async function publishRoomCommand(track, position, shouldPlay, commandType) {
     isPlaying: row?.is_playing == null ? Boolean(shouldPlay) : Boolean(row.is_playing),
   });
   if (row?.command_seq != null) {
-    lastRoomCommandSeqRef.current = Math.max(lastRoomCommandSeqRef.current, Number(row.command_seq));
-    roomControllerIdRef.current = row.command_by || session.user.id;
-    roomPlaybackCommandRef.current = {
-      videoId: row.current_video_id || track?.id || null,
-      commandSeq: Number(row.command_seq),
-      commandId: row.command_id || null,
-    };
+    serverClock.observe(Date.parse(row.updated_at), sentAt, Date.now());
+    // An answer older than a row already seen must not hand the queue back to this device.
+    if (isCurrentRoomAcknowledgement(row.command_seq, lastRoomCommandSeqRef.current)) noteRoomCommand(row);
   }
+  return {};
 }
 
 // positionOverride: a known start position (a confirmed YouTube video keeps playing where it was).
@@ -603,6 +696,7 @@ useEffect(() => {
         onStateChange: (event) => {
           diagnosticsRef.current?.record('youtube', 'player-state', { state: event.data, actualPlaying: event.data === window.YT.PlayerState.PLAYING, desiredPlaying: playbackIntentRef.current, videoId: event.target?.getVideoData?.()?.video_id || null, currentVideoId: activeVideoIdRef.current });
           const eventVideoId = event.target?.getVideoData?.()?.video_id || null;
+          if (event.data === window.YT.PlayerState.PLAYING) startedVideoRef.current = eventVideoId;
           const action = resolveYoutubePlaybackEvent({
             state: event.data,
             playingState: window.YT.PlayerState,
@@ -705,7 +799,8 @@ useEffect(() => {
   if (!playerReady || !player || !current?.id || !youtubeAllowed) return;
   if (lastLoadedVideoRef.current === current.id) return;
 
-  const startSeconds = Math.max(0, Number(playbackPosition) || 0);
+  // The player can become ready long after the room answered, so ask where the song is now.
+  const startSeconds = roomPositionFor(current.id) ?? Math.max(0, Number(playbackPosition) || 0);
   lastLoadedVideoRef.current = current.id;
   lastLoadStartRef.current = { videoId: current.id, startSeconds };
   setPlayerError('');
@@ -728,11 +823,13 @@ useEffect(() => {
 
   const player = youtubePlayerRef.current;
   if (lastLoadedVideoRef.current === remoteSeekRequest.videoId) {
-    const position = Math.max(0, Number(remoteSeekRequest.position) || 0);
-    const started = hasVideoStarted(player);
+    const position = roomPositionFor(remoteSeekRequest.videoId) ?? Math.max(0, Number(remoteSeekRequest.position) || 0);
+    const started = hasVideoStarted(player) || startedVideoRef.current === remoteSeekRequest.videoId;
     const loadStart = lastLoadStartRef.current?.videoId === remoteSeekRequest.videoId ? lastLoadStartRef.current.startSeconds : null;
     if (started) {
-      player.seekTo?.(position, true);
+      // A seek interrupts the sound, so a small difference is left alone unless the song is paused.
+      const away = Math.abs(position - Number(player.getCurrentTime?.()));
+      if (!(away < (playbackIntentRef.current ? SEEK_TOLERANCE_S : 0.1))) player.seekTo?.(position, true);
     } else if (loadStart === null || Math.abs(position - loadStart) >= 2) {
       // A seekTo sent before the video has started throws the load away and YouTube plays from 0:00,
       // which restarted a device that rejoined after a refresh. Reload at the room position instead.
@@ -771,9 +868,58 @@ useEffect(() => {
     if (player?.getCurrentTime && !seekDragRef.current) setCurrentTime(player.getCurrentTime() || 0);
     if (player?.getDuration) setTrackDuration(player.getDuration() || 0);
     iframeSelectionTickRef.current?.();
+    roomTickRef.current?.();
   }, 500);
   return () => window.clearInterval(timer);
 }, []);
+
+// Together upkeep on the clock above: move on from a song that ended with nobody else doing it, and seek
+// back to the room position when this device has drifted from it. Nothing is published for a drift seek.
+roomTickRef.current = () => {
+  const player = youtubePlayerRef.current;
+  const room = roomPlaybackRef.current;
+  const commandSeq = lastRoomCommandSeqRef.current;
+  if (playbackMode !== 'together' || !player || !playerReady || !room || roomOutOfSyncRef.current) { driftMonitor.skip(); return; }
+  const now = Date.now();
+  const ended = endedWaitRef.current;
+  if (ended && (ended.commandSeq !== commandSeq || player.getPlayerState?.() === window.YT?.PlayerState?.PLAYING)) endedWaitRef.current = null;
+  else if (ended) {
+    if (!roomReady) ended.readySince = null;
+    else if (now - (ended.readySince ??= now) >= (roomControllerIdRef.current === session?.user?.id ? 0 : ROOM_TAKEOVER_MS)) {
+      endedWaitRef.current = null;
+      handleTrackEndedRef.current?.(player, true);
+    }
+    return;
+  }
+  const following = youtubeAllowed && room.playing && playbackIntentRef.current && !seekDragRef.current
+    && player.getPlayerState?.() === window.YT?.PlayerState?.PLAYING && player.getVideoData?.()?.video_id === room.videoId;
+  if (!following) { driftMonitor.skip(); return; }
+  const expected = roomPositionAt(room, serverClock.now());
+  const actual = Number(player.getCurrentTime?.());
+  if (!driftMonitor.shouldCorrect({ commandSeq, expected, actual, duration: Number(player.getDuration?.()), now })) return;
+  diagnosticsRef.current?.record('together', 'drift-corrected', { videoId: room.videoId, seconds: Math.round((expected - actual) * 10) / 10 });
+  player.seekTo?.(expected, true);
+};
+
+// Phones pause YouTube in a hidden tab without the app asking. Back in view, a Together song that was
+// playing resumes (the check above then catches it up), or asks for a tap if the browser refuses.
+useEffect(() => {
+  let wasPlaying = false;
+  let confirmTimer = null;
+  const onVisibility = () => {
+    const player = youtubePlayerRef.current;
+    const states = window.YT?.PlayerState || {};
+    if (document.visibilityState === 'hidden') { wasPlaying = player?.getPlayerState?.() === states.PLAYING; return; }
+    const resume = wasPlaying && playbackMode === 'together' && playbackIntentRef.current && player?.getPlayerState?.() === states.PAUSED;
+    wasPlaying = false;
+    if (!resume) return;
+    player.playVideo?.();
+    clearTimeout(confirmTimer);
+    confirmTimer = setTimeout(() => { if (playbackIntentRef.current && player.getPlayerState?.() === states.PAUSED) setNeedsUserPlay(true); }, AUTOPLAY_CONFIRM_MS);
+  };
+  document.addEventListener('visibilitychange', onVisibility);
+  return () => { clearTimeout(confirmTimer); document.removeEventListener('visibilitychange', onVisibility); };
+}, [playbackMode]);
 
 // Samples the player on the clock above. Two consecutive samples of the same other video, playing and
 // moving forward, outside any app-requested load, make it a candidate; it is then offered, not adopted.
@@ -979,39 +1125,9 @@ async function changePlaybackMode(mode) {
       setPlaybackPosition(0);
     }
   } else if (mode === 'together') {
-    const { data, error } = await supabase.from('pw_room').select('*').eq('id', ROOM_ID).maybeSingle();
-    if (error) console.error('Could not reload Together Room:', error.message);
-    if (data?.current_video_id) {
-      const found = [...demoTracks, ...results, ...knownTracksRef.current].find(t => t.id === data.current_video_id);
-
-      // The shared room is authoritative in Together Mode. If Cuttu is
-      // currently playing, estimate the live position from the last room
-      // update rather than using this account's Personal Mode position.
-      const savedPosition = Math.max(0, Number(data.playback_position) || 0);
-      const updatedAtMs = data.updated_at ? new Date(data.updated_at).getTime() : 0;
-      const elapsedSinceUpdate = data.is_playing && updatedAtMs
-        ? Math.max(0, (Date.now() - updatedAtMs) / 1000)
-        : 0;
-      const sharedPosition = savedPosition + elapsedSinceUpdate;
-
-      // Force the YouTube player to load the shared timestamp even when
-      // the shared video has the same ID as the previous personal video.
-      lastLoadedVideoRef.current = null;
-      activeVideoIdRef.current = data.current_video_id;
-      playbackIntentRef.current = Boolean(data.is_playing);
-      setCurrent(found || {
-        id: data.current_video_id,
-        title: 'Shared YouTube song',
-        artist: 'PurpleWave Together',
-        duration: 'YouTube'
-      });
-      setPlaybackPosition(sharedPosition);
-      setPlaying(Boolean(data.is_playing));
-    } else {
-      lastLoadedVideoRef.current = null;
-      setPlaying(false);
-      setPlaybackPosition(0);
-    }
+    // The room is authoritative, not this account's Personal position: the room effect loads and applies
+    // it. (A second lookup here could answer late and put an older song back.)
+    roomOutOfSyncRef.current = true;
   }
   setToast(mode === 'together' ? 'Together Mode enabled' : 'Personal Mode enabled');
 }
@@ -1117,6 +1233,12 @@ useEffect(() => {
     lastRoomCommandSeqRef.current = -1;
     roomControllerIdRef.current = null;
     roomPlaybackCommandRef.current = null;
+    roomPlaybackRef.current = null;
+    roomOutOfSyncRef.current = false;
+    deferredRoomRowRef.current = null;
+    endedWaitRef.current = null;
+    ownRoomCommandsRef.current.clear();
+    roomCommandQueue.invalidate();
   }, [userId]);
 
   // Keep the latest state in a ref so the recovery timer itself stays alive. accountId is the owner of
@@ -1424,7 +1546,7 @@ useEffect(() => {
     diagnosticsRef.current?.record('playback', 'seek-intent', { videoId: current?.id || null, position: Math.round(seconds), mode: playbackMode });
     setCurrentTime(seconds);
     const player = youtubePlayerRef.current;
-    if (!player || !current?.id || hasVideoStarted(player)) { player?.seekTo?.(seconds, true); return; }
+    if (!player || !current?.id || hasVideoStarted(player) || startedVideoRef.current === current.id) { player?.seekTo?.(seconds, true); return; }
     // Like a remote seek: a seekTo before the video has started plays it from 0:00 (and starts a cued one),
     // so load or cue the song again at the chosen position instead.
     lastLoadedVideoRef.current = current.id;
@@ -1443,7 +1565,7 @@ useEffect(() => {
     seekDragRef.current = null;
     // A press that never moved the slider re-seeked to its whole second, repeating or skipping part of
     // a second; a cancelled one jumped to wherever the finger landed. Neither is a seek.
-    if (!drag.moved || cancelled) {
+    if (!drag.moved || cancelled || drag.cancelled) {
       const time = Number(youtubePlayerRef.current?.getCurrentTime?.());
       if (Number.isFinite(time)) setCurrentTime(time);
       return;
@@ -1461,7 +1583,6 @@ useEffect(() => {
       if (error) console.error('Could not save personal seek position:', error.message);
       return;
     }
-    if (!roomReady) return;
     await publishRoomCommand(current, seconds, playing, 'seek');
   }
 
@@ -1506,14 +1627,18 @@ useEffect(() => {
     nextTrack();
   };
 
-  // Only the member who issued the latest room command advances the shared
-  // queue. Duplicate YouTube ENDED events for the same room command are ignored.
-  handleTrackEndedRef.current = (player) => {
+  // The member who issued the latest room command advances the shared queue; the other one only takes over
+  // (takeOver) if nothing has come ROOM_TAKEOVER_MS after the song ended, because that device has left.
+  // Duplicate YouTube ENDED events for the same room command are ignored.
+  handleTrackEndedRef.current = (player, takeOver = false) => {
     // One advance per song started, however many ENDED events YouTube sends for it.
     if (endedSerialRef.current === playSerialRef.current) return;
     if (playbackMode === 'personal') { endedSerialRef.current = playSerialRef.current; repeat ? repeatCurrent() : nextTrack(); return; }
-    if (!session?.user?.id || !roomReady) return;
-    if (roomControllerIdRef.current !== session.user.id) return;
+    if (!session?.user?.id) return;
+    if (!roomReady || (!takeOver && roomControllerIdRef.current !== session.user.id)) {
+      endedWaitRef.current = { commandSeq: lastRoomCommandSeqRef.current, readySince: null };
+      return;
+    }
     const command = roomPlaybackCommandRef.current;
     const playerVideoId = player?.getVideoData?.().video_id;
     if (!command?.videoId || playerVideoId !== command.videoId) return;

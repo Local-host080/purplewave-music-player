@@ -63,7 +63,7 @@ function rejoinScenario() {
   localStorage.setItem('purplewave-session-recovery-v1:d7556f6b-5b54-4fb0-a1fa-358c7d611e3f', JSON.stringify({
     current: { id: HELLO, title: 'Hello', artist: 'Adele', duration: '4:55' }, playing: true, position: 40, savedAt: Date.now(),
   }));
-  state.room = { id: 'purplewave-private', current_video_id: HELLO, playback_position: 151, is_playing: true,
+  state.room = { id: 'purplewave-testers', current_video_id: HELLO, playback_position: 151, is_playing: true,
     command_seq: 11, command_id: 'c11', command_by: 'other', command_type: 'seek', updated_at: new Date(Date.now() - 20000).toISOString() };
 }
 
