@@ -177,8 +177,8 @@ const [loginError, setLoginError] = useState('');
     dismissedIframeVideoRef.current = null;
     return requestTrackedPlayerVideo(pendingLoadRef, player, method, videoId, startSeconds, Date.now());
   };
-  // True while a finger or mouse holds a seek slider: the slider only previews until it is let go.
-  const seekDragRef = useRef(false);
+  // The slider press in progress ({ moved }), or null: while held, the slider only previews until it is let go.
+  const seekDragRef = useRef(null);
   // Keep the latest requested track/play intent available to asynchronous YouTube events.
   // A delayed PAUSED event from the previous video must not cancel a new track load.
   const activeVideoIdRef = useRef(current?.id || null);
@@ -1392,9 +1392,22 @@ useEffect(() => {
     if (playbackIntentRef.current) requestPlayerVideo(player, 'load', current.id, seconds);
     else requestPlayerVideo(player, 'cue', current.id, seconds);
   }
-  function finishSeekDrag(value) {
-    if (!seekDragRef.current) return;
-    seekDragRef.current = false;
+  function previewSeek(value) {
+    seekDragRef.current.moved = true;
+    setCurrentTime(Number(value) || 0);
+  }
+  // cancelled: the browser took the gesture over (a scroll that started on the slider).
+  function finishSeekDrag(value, cancelled = false) {
+    const drag = seekDragRef.current;
+    if (!drag) return;
+    seekDragRef.current = null;
+    // A press that never moved the slider re-seeked to its whole second, repeating or skipping part of
+    // a second; a cancelled one jumped to wherever the finger landed. Neither is a seek.
+    if (!drag.moved || cancelled) {
+      const time = Number(youtubePlayerRef.current?.getCurrentTime?.());
+      if (Number.isFinite(time)) setCurrentTime(time);
+      return;
+    }
     seekToPosition(value);
     publishSeekPosition(value);
   }
@@ -1827,7 +1840,7 @@ if (!session) {
       <div className={`player-bar ${playerExpanded ? 'expanded' : ''}`}>
         <i className="mini-progress" aria-hidden="true" style={{ width: `${Math.min(100, 100 * currentTime / Math.max(1, trackDuration || parseDuration(current?.duration) || 1))}%` }}/>
         <div className="player-track" onClick={() => setPlayerExpanded(v => !v)}><img src={current ? thumb(current.id) : ''} alt=""/><div><strong>{current?.title || 'Choose a track'}</strong><span>{current?.artist || 'Your music is waiting'}</span></div><button className={`icon-button like-button ${liked.some(t => t.id === current?.id) ? 'liked' : ''}`} aria-label="Like current song" onClick={e => { e.stopPropagation(); current && toggleLike(current); }}><Heart size={18} fill={liked.some(t => t.id === current?.id) ? 'currentColor' : 'none'}/></button></div>
-        <div className="player-controls"><div className="control-buttons"><button className={`icon-button ${shuffle ? 'control-active' : ''}`} aria-label="Shuffle" aria-pressed={shuffle} onClick={() => setShuffle(v => !v)}><Shuffle size={16}/></button><button className="icon-button" aria-label="Previous" onClick={previousTrack}><SkipBack size={19} fill="currentColor"/></button><button className="play-button" aria-label={playbackDisplay.showPause ? 'Pause' : 'Play'} onClick={togglePlay}>{playbackDisplay.showPause ? <Pause size={19} fill="currentColor"/> : <Play size={19} fill="currentColor"/>}</button><button className="icon-button" aria-label="Next" onClick={nextTrack}><SkipForward size={19} fill="currentColor"/></button><button className={`icon-button ${repeat ? 'control-active' : ''}`} aria-label="Repeat" aria-pressed={repeat} onClick={() => setRepeat(v => !v)}><Repeat size={16}/></button></div><div className="progress-line"><span>{formatTime(currentTime)}</span><input className="seek-slider" aria-label="Seek song" type="range" min="0" max={Math.max(1, trackDuration || parseDuration(current?.duration) || 1)} step="1" value={Math.min(currentTime, Math.max(1, trackDuration || parseDuration(current?.duration) || 1))} onPointerDown={() => { seekDragRef.current = true; }} onChange={e => seekDragRef.current ? setCurrentTime(Number(e.target.value) || 0) : seekToPosition(e.target.value)} onPointerUp={e => finishSeekDrag(e.currentTarget.value)} onPointerCancel={e => finishSeekDrag(e.currentTarget.value)} /><span>{formatTime(trackDuration || parseDuration(current?.duration))}</span></div></div>
+        <div className="player-controls"><div className="control-buttons"><button className={`icon-button ${shuffle ? 'control-active' : ''}`} aria-label="Shuffle" aria-pressed={shuffle} onClick={() => setShuffle(v => !v)}><Shuffle size={16}/></button><button className="icon-button" aria-label="Previous" onClick={previousTrack}><SkipBack size={19} fill="currentColor"/></button><button className="play-button" aria-label={playbackDisplay.showPause ? 'Pause' : 'Play'} onClick={togglePlay}>{playbackDisplay.showPause ? <Pause size={19} fill="currentColor"/> : <Play size={19} fill="currentColor"/>}</button><button className="icon-button" aria-label="Next" onClick={nextTrack}><SkipForward size={19} fill="currentColor"/></button><button className={`icon-button ${repeat ? 'control-active' : ''}`} aria-label="Repeat" aria-pressed={repeat} onClick={() => setRepeat(v => !v)}><Repeat size={16}/></button></div><div className="progress-line"><span>{formatTime(currentTime)}</span><input className="seek-slider" aria-label="Seek song" type="range" min="0" max={Math.max(1, trackDuration || parseDuration(current?.duration) || 1)} step="1" value={Math.floor(Math.min(currentTime, Math.max(1, trackDuration || parseDuration(current?.duration) || 1)))} onPointerDown={() => { seekDragRef.current = { moved: false }; }} onChange={e => seekDragRef.current ? previewSeek(e.target.value) : seekToPosition(e.target.value)} onPointerUp={e => finishSeekDrag(e.currentTarget.value)} onPointerCancel={e => finishSeekDrag(e.currentTarget.value, true)} /><span>{formatTime(trackDuration || parseDuration(current?.duration))}</span></div></div>
         <div className="player-extras"><button className={`icon-button ${queueOpen ? 'control-active' : ''}`} aria-label="Queue" aria-expanded={queueOpen} onClick={() => setQueueOpen(v => !v)}><ListMusic size={19}/></button><button className="icon-button" aria-label={muted ? 'Unmute' : 'Mute'} onClick={() => setMuted(v => !v)}>{muted ? <VolumeX size={18}/> : <Volume2 size={18}/>}</button><input aria-label="Volume" type="range" min="0" max="100" value={muted ? 0 : volume} onChange={e => { setVolume(Number(e.target.value)); setMuted(false); }}/><span className="youtube-mark"><Youtube size={18}/></span></div>
       </div>
 
@@ -1841,7 +1854,7 @@ if (!session) {
         <span className="eyebrow">NOW PLAYING</span>
         <img className="expanded-art" src={current ? thumb(current.id) : ''} alt=""/>
         <h2>{current?.title}</h2><p>{current?.artist}</p>
-        <div className="expanded-progress"><span>{formatTime(currentTime)}</span><input className="seek-slider" aria-label="Seek song" type="range" min="0" max={Math.max(1, trackDuration || parseDuration(current?.duration) || 1)} step="1" value={Math.min(currentTime, Math.max(1, trackDuration || parseDuration(current?.duration) || 1))} onPointerDown={() => { seekDragRef.current = true; }} onChange={e => seekDragRef.current ? setCurrentTime(Number(e.target.value) || 0) : seekToPosition(e.target.value)} onPointerUp={e => finishSeekDrag(e.currentTarget.value)} onPointerCancel={e => finishSeekDrag(e.currentTarget.value)}/><span>{formatTime(trackDuration || parseDuration(current?.duration))}</span></div>
+        <div className="expanded-progress"><span>{formatTime(currentTime)}</span><input className="seek-slider" aria-label="Seek song" type="range" min="0" max={Math.max(1, trackDuration || parseDuration(current?.duration) || 1)} step="1" value={Math.floor(Math.min(currentTime, Math.max(1, trackDuration || parseDuration(current?.duration) || 1)))} onPointerDown={() => { seekDragRef.current = { moved: false }; }} onChange={e => seekDragRef.current ? previewSeek(e.target.value) : seekToPosition(e.target.value)} onPointerUp={e => finishSeekDrag(e.currentTarget.value)} onPointerCancel={e => finishSeekDrag(e.currentTarget.value, true)}/><span>{formatTime(trackDuration || parseDuration(current?.duration))}</span></div>
         <div className="expanded-controls"><button className={`icon-button ${shuffle ? 'control-active' : ''}`} aria-label="Shuffle" aria-pressed={shuffle} onClick={() => setShuffle(v => !v)}><Shuffle/></button><button className="icon-button" aria-label="Previous" onClick={previousTrack}><SkipBack/></button><button className="play-button" aria-label={playbackDisplay.showPause ? 'Pause' : 'Play'} onClick={togglePlay}>{playbackDisplay.showPause ? <Pause fill="currentColor"/> : <Play fill="currentColor"/>}</button><button className="icon-button" aria-label="Next" onClick={nextTrack}><SkipForward/></button><button className={`icon-button ${repeat ? 'control-active' : ''}`} aria-label="Repeat" aria-pressed={repeat} onClick={() => setRepeat(v => !v)}><Repeat/></button></div>
         <div className="expanded-volume"><button className="icon-button" aria-label={muted ? 'Unmute' : 'Mute'} onClick={() => setMuted(v => !v)}>{muted ? <VolumeX size={18}/> : <Volume2 size={18}/>}</button><input aria-label="Volume" type="range" min="0" max="100" value={muted ? 0 : volume} onChange={e => { setVolume(Number(e.target.value)); setMuted(false); }}/></div>
         <p className="embed-note">Use the visible YouTube player panel to watch the video or keep it compact.</p>
