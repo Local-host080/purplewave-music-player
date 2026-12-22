@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { artistKey, artistQuery, buildTasteProfile, buildHomeSections, categoriesOf, createSearchCache, hasRelatedCandidates, pickNext, planHomeQueries, relatedArtists } from './recommendations.js';
+import { artistKey, artistQuery, buildTasteProfile, buildHomeSections, categoriesOf, createSearchCache, hasRelatedCandidates, pickNext, planHomeQueries, relatedArtists, isLabel, songKey, tasteFor } from './recommendations.js';
 
 const at = minutesAgo => new Date(Date.UTC(2026, 11, 18, 12, 0) - minutesAgo * 60000).toISOString();
 const t = (id, title, artist, extra = {}) => ({ id: id.padEnd(11, 'x'), title, artist, ...extra });
@@ -124,5 +124,82 @@ describe('search cache', () => {
     expect(cache.get('arijit singh songs')).toHaveLength(3);
     now = 1001;
     expect(cache.get('arijit singh songs')).toBeNull();
+  });
+});
+
+describe('recommendation quality', () => {
+  const many = (prefix, artist, n = 6) => Array.from({ length: n }, (_, i) => t(`${prefix}${i}`, `${artist} tune ${i}`, artist));
+  const build = (rows, searched, extra = {}) => {
+    const profile = buildTasteProfile({ history: rows, favorites: extra.favorites, taste: extra.taste });
+    return buildHomeSections({ profile, history: rows, searched, lastPlayed: rows[0] || null, ...extra });
+  };
+
+  it('never treats a record label as an artist, and searches its songs by title', () => {
+    const ishq = t('l1', 'ISHQ MUBARAK Full Video Song || Tum Bin 2 || Arijit Singh | T-Series', 'T-Series');
+    expect([ishq, { artist: 'Saregama Music' }, { artist: 'Sony Music India' }, { artist: 'YRF' }].every(isLabel)).toBe(true);
+    expect([{ artist: 'Coldplay' }, { artist: 'Arijit Singh - Topic' }, {}].some(isLabel)).toBe(false);
+    expect(artistQuery(ishq)).toBe('ISHQ MUBARAK Tum Bin 2 Arijit Singh songs');
+    expect(buildTasteProfile({ history: history([ishq, ishq, arijit[0]]) }).artists.map(a => a.name)).toEqual(['Arijit Singh']);
+  });
+
+  it('knows the same song from another upload, but keeps different songs apart', () => {
+    expect(songKey({ title: 'Coldplay - Yellow (Official Video)', artist: 'Coldplay' })).toBe(songKey({ title: 'Yellow', artist: 'Coldplay - Topic' }));
+    expect(songKey({ title: 'Tum Hi Ho | Aashiqui 2', artist: 'T-Series' })).toBe(songKey({ title: 'Tum Hi Ho', artist: 'Arijit Singh' }));
+    expect(songKey({ title: '\u0926\u093f\u0932', artist: 'x' })).not.toBe(songKey({ title: '\u0926\u0932', artist: 'x' }));
+    const home = build(history([arijit[2]]), { made: [t('u1', 'Tum Hi Ho', 'Arijit Singh'), t('u2', 'Tum Hi Ho (Official Video)', 'Arijit Singh'), ...many('ar', 'Arijit Singh')] });
+    expect(home.madeForYou.filter(x => x.title.startsWith('Tum Hi Ho'))).toHaveLength(1);
+  });
+
+  it('never recommends a liked or just played song, even as another upload', () => {
+    const home = build(history([arijit[0]]), { made: [t('u1', 'Tum Hi Ho (Lyrical)', 'Arijit Singh'), t('u2', 'Channa Mereya', 'Arijit Singh'), ...many('ar', 'Arijit Singh')] }, { favorites: [arijit[1]] });
+    expect(home.madeForYou.map(x => x.title).filter(x => /Tum Hi Ho|Channa/.test(x))).toEqual([]);
+  });
+
+  it('mixes artists: at most three songs by one while others are available', () => {
+    const rows = history([arijit[0], arijit[0], weeknd[0]]);
+    const made = build(rows, { made: [...many('ar', 'Arijit Singh'), ...many('wk', 'The Weeknd'), ...many('ad', 'Adele')] }).madeForYou;
+    expect(made).toHaveLength(8);
+    for (const artist of ['Arijit Singh', 'The Weeknd', 'Adele']) expect(made.filter(x => x.artist === artist).length).toBeLessThanOrEqual(3);
+  });
+
+  it('changes the picks from day to day, but not within a day', () => {
+    const rows = history([arijit[0]]);
+    const ids = day => build(rows, { made: many('ar', 'Arijit Singh', 12) }, { day }).madeForYou.map(x => x.id);
+    expect(ids('Mon')).toEqual(ids('Mon'));
+    expect(ids('Mon')).not.toEqual(ids('Tue'));
+  });
+
+  it('follows changing habits: old plays fade', () => {
+    const rows = [...history([weeknd[0], weeknd[1]]), ...history([arijit[0], arijit[1], arijit[2], arijit[0]], 90 * 24 * 60)];
+    expect(buildTasteProfile({ history: rows }).artists[0].key).toBe('theweeknd');
+  });
+
+  it('copes with missing metadata and invents nothing', () => {
+    const rows = [{ id: 'nometa00001', title: 'Mystery', artist: '', playedAt: at(0) }, { id: 'nometa00002', title: '', artist: '', playedAt: at(1) }, { id: 'nometa00003', title: 'No date', artist: undefined, playedAt: undefined }];
+    const home = build(rows, { made: [{ id: 'x' }, null, undefined] });
+    expect(home.artists).toEqual([]);
+    expect(home.recentlyPlayed.map(x => x.title)).toEqual(['Mystery', 'No date']);
+    expect(planHomeQueries(buildTasteProfile({ history: rows }), rows[0]).map(q => q.query)).toEqual(['new music this week']);
+  });
+
+  it('keeps to three searches, and asks for no new artists when the account wants familiar music', () => {
+    const rows = history([arijit[0], weeknd[0], t('z1', 'Hello', 'Adele')]);
+    for (const discovery of ['familiar', 'balanced', 'new']) {
+      const profile = buildTasteProfile({ history: rows, taste: { styles: ['Party'], discovery } });
+      const plan = planHomeQueries(profile, rows[2]);
+      expect(plan.length).toBeLessThanOrEqual(3);
+      expect(plan.some(q => q.section === 'discover')).toBe(discovery !== 'familiar');
+    }
+  });
+
+  it('whole words decide the category', () => {
+    expect(categoriesOf({ title: 'Trap Dilemma', artist: 'Oliver' })).toEqual([]);
+    expect(categoriesOf({ title: 'Dil Se (Live)' })).toEqual(['romantic', 'live']);
+  });
+
+  it('reads only known choices from the account', () => {
+    expect(tasteFor(null)).toEqual({ styles: [], discovery: 'balanced' });
+    expect(tasteFor({ user_metadata: { music_taste: { styles: ['Party', 'nonsense', 3], discovery: 'x' } } })).toEqual({ styles: ['Party'], discovery: 'balanced' });
+    expect(tasteFor({ user_metadata: { music_taste: { styles: 'Party' } } }).styles).toEqual([]);
   });
 });
