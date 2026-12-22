@@ -19,7 +19,7 @@ import YoutubeDock from './YoutubeDock.jsx';
 import DemoSources from './DemoSources.jsx';
 import AdminSettings from './AdminSettings.jsx';
 import { useBackToClose } from './useBackToClose.js';
-import { buildTasteProfile, isPlaceholder, buildHomeSections, planHomeQueries, pickNext, hasRelatedCandidates, uniqueTracks, artistKey, artistQuery, createSearchCache } from './recommendations.js';
+import { STYLES, DISCOVERY, tasteFor, buildTasteProfile, isPlaceholder, buildHomeSections, planHomeQueries, pickNext, hasRelatedCandidates, uniqueTracks, artistKey, artistQuery, createSearchCache } from './recommendations.js';
 
 import { createDiagnostics, createPointerDiagnostics, detectBrowser, installBrowserDiagnostics, attachDiagnosticsDownload, shouldEnableDiagnostics } from './diagnostics.js';
 
@@ -31,8 +31,6 @@ import {
 
 // Starter picks: shown only as clearly labelled starter content (never as personalised recommendations)
 // and never added to a queue unless the user starts playing from them.
-const MOODS = [['Romantic', 'romantic songs'], ['Lo-fi', 'lofi songs'], ['Party', 'party songs'], ['Punjabi', 'punjabi songs'], ['Bollywood', 'bollywood songs'], ['Acoustic', 'acoustic unplugged songs'], ['Hip hop', 'hip hop songs'], ['Devotional', 'devotional songs']];
-
 const demoTracks = [
   { id: 'JGwWNGJdvx8', title: 'Shape of You', artist: 'Ed Sheeran', duration: '4:23' },
   { id: 'fHI8X4OXluQ', title: 'Blinding Lights', artist: 'The Weeknd', duration: '3:20' },
@@ -111,6 +109,7 @@ const [loginError, setLoginError] = useState('');
   const [seedRecs, setSeedRecs] = useState({ forArtist: '', tracks: [] });
   const [homeSearched, setHomeSearched] = useState({});
   const [homeStatus, setHomeStatus] = useState('idle');
+  const [accountLoad, setAccountLoad] = useState({ failed: false, attempt: 0 }); // favourites or history could not be read
   const unavailableIdsRef = useRef(new Set());
   const autoPickedRef = useRef({ videoId: null, skips: 0 });
   const playSerialRef = useRef(0);
@@ -1024,6 +1023,7 @@ useEffect(() => {
     setPreferencesReady(false);
     setAccountHistory([]);
     setHomeSearched({});
+    setHomeStatus('idle');
     const [prefsResult, favoritesResult, historyResult] = await Promise.all([
       supabase.from('pw_user_preferences').select('playback_mode, share_activity').eq('user_id', session.user.id).maybeSingle(),
       supabase.from('pw_favorites').select('video_id, title, artist, thumbnail').eq('user_id', session.user.id).order('created_at', { ascending: false }),
@@ -1031,6 +1031,7 @@ useEffect(() => {
       Promise.resolve().then(() => supabase.from('pw_listening_history').select('video_id, title, artist, thumbnail, played_at').eq('user_id', session.user.id).order('played_at', { ascending: false }).limit(300)).catch(error => ({ error }))
     ]);
     if (cancelled) return;
+    setAccountLoad(prev => ({ ...prev, failed: Boolean(favoritesResult.error || historyResult.error) }));
     if (prefsResult.error) console.error('Could not load PurpleWave preferences:', prefsResult.error.message);
     if (prefsResult.data) {
       setPlaybackMode(prefsResult.data.playback_mode || defaultMode);
@@ -1044,7 +1045,7 @@ useEffect(() => {
   };
   loadAccountData();
   return () => { cancelled = true; };
-}, [session?.user?.id]);
+}, [session?.user?.id, accountLoad.attempt]);
 
 // Load this account's playlists and the ones shared with its Together room, copying any older
 // browser-only playlists in first. Reload when the tab regains focus, and when the Library or a
@@ -1092,6 +1093,7 @@ useEffect(() => {
 
 async function savePreferences(next = {}) {
   if (!session?.user?.id) return;
+  const owner = session.user.id;
   const values = {
     user_id: session.user.id,
     playback_mode: next.playback_mode ?? playbackMode,
@@ -1100,7 +1102,7 @@ async function savePreferences(next = {}) {
   };
   const { error } = await supabase.from('pw_user_preferences').upsert(values, { onConflict: 'user_id' });
   if (error) { console.error('Could not save preferences:', error.message); setToast('Could not save your settings'); return false; }
-  return true;
+  return accountRef.current === owner; // saved, but not for the account now on screen: change nothing here
 }
 
 async function changePlaybackMode(mode) {
@@ -1112,6 +1114,7 @@ async function changePlaybackMode(mode) {
   diagnosticsRef.current?.record('mode', 'changed', { to: mode });
   if (mode === 'personal' && session?.user?.id) {
     const { data, error } = await supabase.from('pw_personal_playback').select('*').eq('user_id', session.user.id).maybeSingle();
+    if (accountRef.current !== session.user.id) return;
     if (error) console.error('Could not load personal playback:', error.message);
     if (data?.current_video_id) {
       activeVideoIdRef.current = data.current_video_id;
@@ -1144,6 +1147,31 @@ async function saveDisplayName(e) {
   setNameDraft(null);
   setToast(name ? 'Name saved' : 'Name removed');
 }
+
+// Music taste (styles and how much new music): the account's own choice, saved like the name. A tap shows
+// at once; saves go one after another, each with the latest choice, and never to another account.
+const [tasteDraft, setTasteDraft] = useState(null); // null: nothing unsaved, shows the saved choice
+const tasteRef = useRef(null);
+const tasteSaves = useRef(Promise.resolve());
+const savedTaste = useMemo(() => tasteFor(session?.user), [session?.user]);
+const taste = tasteDraft || savedTaste;
+function changeTaste(change) {
+  if (!session?.user?.id) return;
+  const owner = session.user.id;
+  const base = tasteRef.current || savedTaste;
+  const next = { ...base, ...change(base) };
+  tasteRef.current = next;
+  setTasteDraft(next);
+  tasteSaves.current = tasteSaves.current.then(async () => {
+    if (accountRef.current !== owner || tasteRef.current !== next) return; // signed out, or a newer choice follows
+    const { error } = await supabase.auth.updateUser({ data: { music_taste: next } }).catch(e => ({ error: e }));
+    if (accountRef.current !== owner || tasteRef.current !== next) return;
+    tasteRef.current = null;
+    setTasteDraft(null);
+    if (error) { console.error('Could not save music taste:', error.message); setToast('Could not save your music taste'); }
+  });
+}
+const toggleStyle = name => changeTaste(({ styles }) => ({ styles: styles.includes(name) ? styles.filter(s => s !== name) : [...styles, name] }));
 
 async function changeActivityPrivacy(share) {
   const ok = await savePreferences({ share_activity: share });
@@ -1261,7 +1289,7 @@ useEffect(() => {
   // Home greeting. The quote and the partner's nickname are picked once per sign-in (and so once per page
   // load) and stay the same through re-renders; they are display text only.
   const [greetingPicks, setGreetingPicks] = useState(null);
-  useLayoutEffect(() => { setGreetingPicks(userId ? { quote: pickFreshQuote(), nickname: pickNickname() } : null); setNameDraft(null); }, [userId]);
+  useLayoutEffect(() => { setGreetingPicks(userId ? { quote: pickFreshQuote(), nickname: pickNickname() } : null); setNameDraft(null); setTasteDraft(null); tasteRef.current = null; }, [userId]);
 
   // Together Mode presence. While this account is a room member in Together Mode it joins the room's
   // private Realtime channel, which RLS on realtime.messages opens to that room's members only. The
@@ -1348,9 +1376,11 @@ useEffect(() => {
   }, [activeView, liked, recent]);
 
   // Personalisation uses only this account's own rows (owner-only RLS); nothing until they have loaded.
-  const profile = useMemo(() => buildTasteProfile({ history: preferencesReady ? accountHistory : [], favorites: preferencesReady ? liked : [], ignoreHistoryIds: STARTER_IDS }), [accountHistory, liked, preferencesReady]);
+  const profile = useMemo(() => buildTasteProfile({ history: preferencesReady ? accountHistory : [], favorites: preferencesReady ? liked : [], ignoreHistoryIds: STARTER_IDS, taste }), [accountHistory, liked, preferencesReady, taste]);
   const lastPlayed = accountHistory.find(row => !isPlaceholder(row) && !STARTER_IDS.includes(row.id)) || null;
-  const home = useMemo(() => buildHomeSections({ profile, history: accountHistory, favorites: liked, searched: homeSearched, lastPlayed }), [profile, accountHistory, liked, homeSearched, lastPlayed]);
+  const day = new Date().toDateString();
+  const homeQueries = planHomeQueries(profile, lastPlayed || liked[0], day);
+  const home = useMemo(() => buildHomeSections({ profile, history: accountHistory, favorites: liked, searched: homeSearched, lastPlayed, day }), [profile, accountHistory, liked, homeSearched, lastPlayed, day]);
   // Songs Next may choose from: related searches, the list the song came from, home recommendations and
   // this account's own favourites and history. Starter picks only enter through playContext.
   const recommendationPool = useMemo(() => uniqueTracks([
@@ -1374,18 +1404,18 @@ useEffect(() => {
   }
 
   // Home recommendations: at most three cached searches, refreshed when the account's taste changes.
-  const homeQueryKey = preferencesReady && session?.user?.id ? `${session.user.id}|${planHomeQueries(profile, lastPlayed).map(q => q.query).join('|')}` : '';
+  const homeQueryKey = preferencesReady && session?.user?.id ? `${session.user.id}|${homeQueries.map(q => `${q.section}:${q.query}`).join('|')}` : '';
   useEffect(() => {
     if (!homeQueryKey) return;
-    const queries = planHomeQueries(profile, lastPlayed);
-    if (!queries.length) { setHomeStatus('ready'); return; }
+    const queries = homeQueries;
+    if (!queries.length) { setHomeSearched({}); setHomeStatus('ready'); return; }
     if (!youtubeAllowed) { setHomeStatus('unavailable'); return; }
     let cancelled = false;
     setHomeStatus('loading');
     Promise.allSettled(queries.map(q => recommendationSearch(q.query))).then(settled => {
       if (cancelled) return;
-      const next = {};
-      settled.forEach((r, i) => { if (r.status === 'fulfilled') next[queries[i].section] = r.value; });
+      const next = { sources: queries.filter((_, i) => settled[i].status === 'fulfilled') };
+      settled.forEach((r, i) => { if (r.status === 'fulfilled') next[queries[i].section] = [...(next[queries[i].section] || []), ...r.value]; });
       setHomeSearched(next);
       setHomeStatus(settled.every(r => r.status === 'rejected') ? 'error' : 'ready');
     });
@@ -1663,13 +1693,15 @@ useEffect(() => {
   }
   async function toggleLike(track) {
     if (!session?.user?.id) return;
+    const owner = session.user.id;
     const alreadyLiked = liked.some(t => t.id === track.id);
     const request = alreadyLiked
       ? supabase.from('pw_favorites').delete().eq('user_id', session.user.id).eq('video_id', track.id)
       : supabase.from('pw_favorites').upsert({ user_id: session.user.id, video_id: track.id, title: track.title, artist: track.artist || '', thumbnail: track.thumbnail || thumb(track.id) }, { onConflict: 'user_id,video_id' });
     const { error } = await request;
+    if (accountRef.current !== owner) return; // another account signed in meanwhile
     if (error) { console.error('Could not update favourites:', error.message); setToast('Could not update favourites'); return; }
-    setLiked(prev => alreadyLiked ? prev.filter(t => t.id !== track.id) : [track, ...prev]);
+    setLiked(prev => [...(alreadyLiked ? [] : [track]), ...prev.filter(t => t.id !== track.id)]);
     setToast(alreadyLiked ? 'Removed from Liked Songs' : 'Added to Liked Songs');
   }
   function addToQueue(track) {
@@ -1789,19 +1821,19 @@ useEffect(() => {
   // Home. Artwork-led rails of real recommendations; every play goes through playTrack with its list as context.
   const art = t => t.thumbnail || thumb(t.id);
   const Rail = (items, context, size = '') => <div className={`home-rail ${size}`}>{items.map(t => <button type="button" className="rail-card" key={t.id} onClick={() => playTrack(t, 0, { context })} aria-label={`Play ${t.title} by ${t.artist}`}><span className="rail-art cover"><img src={art(t)} alt="" loading="lazy"/><span className="rail-play" aria-hidden="true"><Play size={18} fill="currentColor"/></span></span><strong>{t.title}</strong><span>{t.artist}</span></button>)}</div>;
-  const Heading = (eyebrow, title, action = null) => <div className="section-heading"><div><span className="eyebrow">{eyebrow}</span><h2>{title}</h2></div>{action}</div>;
-  const homeNotice = { loading: 'Finding songs for you...', error: 'Could not reach YouTube for new recommendations. Your own songs are shown below.', unavailable: 'New recommendations need YouTube, which is switched off right now.' }[homeStatus];
+  const Heading = (eyebrow, title, action = null, note = '') => <div className="section-heading"><div><span className="eyebrow">{eyebrow}</span><h2>{title}</h2>{note && <p className="section-note">{note}</p>}</div>{action}</div>;
+  const homeNotice = { error: 'Could not reach YouTube for new recommendations. You can still play the songs below.', unavailable: 'New recommendations need YouTube, which is switched off right now.' }[homeStatus];
   const greeting = timeGreeting();
   const partnerLabel = partnerPresence && (ROOM_ID === NICKNAME_ROOM_ID ? greetingPicks?.nickname : partnerPresence.name || 'your partner');
   const together = Boolean(partnerLabel);
   const homeHeading = together ? `${greeting}, ${myDisplayName || 'you'} & ${partnerLabel}` : `${greeting}, ${myDisplayName || 'there'}`;
-  const homeSubtitle = together ? 'Listening together right now.' : preferencesReady && !home.empty ? 'Picked from your own listening.' : 'Your personal music space.';
-  const featured = home.because?.seed || home.recentlyPlayed[0] || home.madeForYou[0] || null;
+  const homeSubtitle = together ? 'Listening together right now.' : preferencesReady && !home.isNew ? 'Picked from your own listening.' : 'Your personal music space.';
+  const featured = lastPlayed || liked[0] || null;
   const quickPicks = uniqueTracks([...home.recentlyPlayed, ...liked]).filter(t => t.id !== featured?.id).slice(0, 6);
   const artistArt = key => [...liked, ...home.recentlyPlayed, ...home.madeForYou].find(t => artistKey(t) === key);
-  const RailSkeleton = <div className="home-rail" aria-hidden="true">{[0, 1, 2, 3, 4].map(i => <span className="rail-card skeleton" key={i}><span className="rail-art"/><strong/><span/></span>)}</div>;
+  const RailSkeleton = (size = '') => <div className={`home-rail ${size}`} aria-hidden="true">{[0, 1, 2, 3, 4].map(i => <span className="rail-card skeleton" key={i}><span className="rail-art"/><strong/><span/></span>)}</div>;
   const homeTop = !preferencesReady ? <div className="home-top"><div className="home-hero skeleton" role="status"><span className="sr-only">Loading your music...</span></div></div>
-    : home.empty || !featured ? <div className="home-top">
+    : home.isNew || !featured ? <div className="home-top">
       <section className="home-hero starter">
         <div className="hero-copy"><span className="eyebrow">WELCOME TO PURPLEWAVE</span><h2>Find your <em>frequency.</em></h2><p>Play or like a few songs and Home fills with music picked from your own listening.</p><button className="primary-button" onClick={() => playTrack(startList[0], 0, { context: startList })}><Play size={17} fill="currentColor"/> Start listening</button></div>
         <div className="starter-collage" aria-hidden="true">{demoTracks.slice(0, 4).map(t => <span className="cover" key={t.id}><img src={art(t)} alt=""/></span>)}</div>
@@ -1812,33 +1844,54 @@ useEffect(() => {
         <img className="home-hero-backdrop" src={art(featured)} alt="" aria-hidden="true"/>
         <div className="hero-copy">
           <span className="home-hero-art cover"><img src={art(featured)} alt=""/></span>
-          <div className="home-hero-text"><span className="eyebrow">JUMP BACK IN</span><strong className="home-hero-title">{featured.title}</strong><span className="home-hero-artist">{featured.artist}</span>
+          <div className="home-hero-text"><span className="eyebrow">{lastPlayed ? 'JUMP BACK IN' : 'FROM YOUR FAVOURITES'}</span><strong className="home-hero-title">{featured.title}</strong><span className="home-hero-artist">{featured.artist}</span>
             <div className="home-hero-actions"><button className="primary-button" onClick={() => playTrack(featured, 0, { context: uniqueTracks([featured, ...home.madeForYou]) })}><Play size={17} fill="currentColor"/> Play</button><button type="button" className="ghost-button" onClick={() => setActiveView('Your Library')}><Library size={16}/> Your library</button></div>
           </div>
         </div>
       </section>
       {quickPicks.length > 0 && <div className="quick-picks" role="list" aria-label="Quick picks">{quickPicks.map(t => <button type="button" role="listitem" className="quick-pick" key={t.id} onClick={() => playTrack(t, 0, { context: quickPicks })}><span className="cover"><img src={art(t)} alt=""/></span><span><strong>{t.title}</strong><small>{t.artist}</small></span><span className="quick-play" aria-hidden="true"><Play size={14} fill="currentColor"/></span></button>)}</div>}
     </div>;
+  const TasteStyles = <div className="pw-chip-row taste-row" role="group" aria-label="Styles you like">{STYLES.map(([name]) => <button type="button" className="pw-chip" key={name} aria-pressed={taste.styles.includes(name)} onClick={() => toggleStyle(name)}>{name}</button>)}</div>;
+  // Music from the room partner: only songs in playlists they shared with this room (RLS decides which
+  // load). Their favourites and history are private, and never requested.
+  const sharedBy = ROOM_ID === NICKNAME_ROOM_ID ? greetingPicks?.nickname : partnerPresence?.name || 'your partner';
+  const sharedWithMe = ROOM_ID && playlistsReady ? playlists.filter(p => p.roomId === ROOM_ID && p.ownerId !== session?.user?.id) : [];
+  const sharedTracks = uniqueTracks(sharedWithMe.flatMap(p => [...p.tracks].reverse())).slice(0, 8);
+  const sharedSection = ROOM_ID && playlistsReady && <section className="section-block">{Heading('SHARED WITH YOU', `From ${sharedBy}`, null, sharedTracks.length ? 'From playlists they shared with you.' : 'Nothing shared yet. Songs appear here when they share a playlist with you; their favourites stay private.')}{sharedTracks.length > 0 && Rail(sharedTracks, sharedTracks)}</section>;
+  const recentSection = home.recentlyPlayed.length > 0 && <section className="section-block">{Heading('YOUR LISTENING HISTORY', 'Recently played')}{Rail(home.recentlyPlayed, home.recentlyPlayed)}</section>;
+  // Until the first searches answer, a placeholder of the same size keeps the page still.
+  const findingSongs = !homeSearched.sources && ['idle', 'loading'].includes(homeStatus);
+  const madeSection = <section className="section-block">{Heading(home.isNew ? 'FROM THE STYLES YOU CHOSE' : 'FROM YOUR LISTENING', 'Made for you', home.isNew ? null : <button className="text-button" onClick={() => setActiveView('Your Library')}>See your library</button>, findingSongs ? 'Finding songs for you...' : home.madeWhy)}
+        {findingSongs ? RailSkeleton('large') : home.madeForYou.length ? Rail(home.madeForYou, home.madeForYou, 'large') : EmptyState(Music2, null, 'Keep listening and your picks will appear here.')}</section>;
+  const loadNotice = accountLoad.failed && <div className="notice" role="status"><Music2 size={17}/><span>Some of your favourites or listening history could not be loaded.</span><button type="button" className="text-button" onClick={() => setAccountLoad(prev => ({ failed: false, attempt: prev.attempt + 1 }))}>Try again</button></div>;
   // Home: account-specific sections once favourites and history have loaded. With neither, a clearly
   // labelled starter set, never presented as personalised.
-  const homeSectionsView = !preferencesReady ? <section className="section-block">{Heading('ONE MOMENT', 'Loading your music')}{RailSkeleton}</section>
-    : home.empty ? <>
+  const homeSectionsView = !preferencesReady ? <section className="section-block">{Heading('ONE MOMENT', 'Loading your music')}{RailSkeleton()}</section>
+    : home.isNew ? <>
+      {loadNotice}
+      {!home.empty && homeNotice && <div className="notice" role="status"><Youtube size={17}/>{homeNotice}</div>}
+      <section className="section-block">{Heading('TELL PURPLEWAVE', 'What do you like?', null, 'Pick any styles to fill Home before you have played much. You can change them in Settings.')}{TasteStyles}</section>
+      {!home.empty && madeSection}
+      {recentSection}
+      {sharedTracks.length > 0 && sharedSection}
       <section className="section-block">{Heading('NOT PERSONALISED YET', 'Starter picks')}{Rail(demoTracks.slice(0, 4), demoTracks)}</section>
       <section className="section-block">{Heading('ALSO TO GET YOU STARTED', 'More starter picks')}<div className="track-list">{demoTracks.slice(4).map((t, i) => TrackRow({ track: t, index: i + 4, context: demoTracks }))}</div></section>
     </> : <>
+      {loadNotice}
       {homeNotice && <div className="notice" role="status"><Youtube size={17}/>{homeNotice}</div>}
-      <section className="section-block">{Heading('FROM YOUR LISTENING', 'Made for you', <button className="text-button" onClick={() => setActiveView('Your Library')}>See your library</button>)}
-        {home.madeForYou.length ? Rail(home.madeForYou, home.madeForYou, 'large') : homeStatus === 'loading' ? RailSkeleton : EmptyState(Music2, null, 'Keep listening and your picks will appear here.')}</section>
+      {madeSection}
       {home.because && <section className="section-block because-block">{Heading('BECAUSE YOU LISTENED TO', home.because.seed.title)}
         <div className="because-layout"><button type="button" className="because-seed" onClick={() => playTrack(home.because.seed, 0, { context: home.because.tracks })} aria-label={`Play ${home.because.seed.title}`}><span className="cover"><img src={art(home.because.seed)} alt=""/></span><span>{home.because.seed.artist}</span></button>
           <div className="track-list">{home.because.tracks.slice(0, 5).map((t, i) => TrackRow({ track: t, index: i, context: home.because.tracks }))}</div></div></section>}
+      <section className="section-block">{Heading('SONGS YOU LIKED', 'Your favourites', liked.length > 0 && <button className="text-button" onClick={() => setActiveView('Liked Songs')}>See all</button>, liked.length || accountLoad.failed ? '' : 'Tap the heart on any song to keep it here.')}{liked.length > 0 && Rail(liked.slice(0, 8), liked)}</section>
       {home.artists.length > 0 && <section className="section-block">{Heading('FROM WHAT YOU PLAY AND LIKE', 'Your favourite artists')}<div className="pw-chip-row artist-row">{home.artists.map(a => { const t = artistArt(a.key); return <button className="pw-chip artist-chip" key={a.key} onClick={() => searchYouTube(null, a.name)}><span className="cover">{t && <img src={art(t)} alt=""/>}</span>{a.name}</button>; })}</div></section>}
-      {home.categories.length > 0 && <section className="section-block">{Heading('GUESSED FROM SONG TITLES', 'Your music categories')}<div className="pw-chip-row">{home.categories.map(c => <button className="pw-chip" key={c.name} onClick={() => searchYouTube(null, `${c.name} songs`)}>{c.name}</button>)}</div></section>}
-      {home.recentlyPlayed.length > 0 && <section className="section-block">{Heading('YOUR LISTENING HISTORY', 'Recently played')}{Rail(home.recentlyPlayed, home.recentlyPlayed)}</section>}
-      {home.discover.length > 0 && <section className="section-block">{Heading('OUTSIDE YOUR USUAL ARTISTS', 'Discover something new')}{Rail(home.discover, home.discover)}</section>}
+      {home.categories.length > 0 && <section className="section-block">{Heading(taste.styles.length ? 'YOUR STYLES, AND GUESSES FROM SONG TITLES' : 'GUESSED FROM SONG TITLES', 'Your music categories')}<div className="pw-chip-row">{home.categories.map(c => <button className="pw-chip" key={c.name} onClick={() => searchYouTube(null, `${c.name} songs`)}>{c.name}</button>)}</div></section>}
+      {recentSection}
+      {sharedSection}
+      {home.discover.length > 0 && <section className="section-block">{Heading('OUTSIDE YOUR USUAL ARTISTS', 'Discover something new', null, home.discoverWhy)}{Rail(home.discover, home.discover)}</section>}
     </>;
   // Explore and Search. Mood tiles and artists are ordinary YouTube searches, made only when tapped.
-  const moodTiles = <section className="section-block">{Heading('PICK A MOOD', 'Browse by mood')}<div className="mood-grid">{MOODS.map(([name, term], i) => <button type="button" className={`mood-tile mood-${i + 1}`} key={name} onClick={() => searchYouTube(null, term)}>{name}</button>)}</div></section>;
+  const moodTiles = <section className="section-block">{Heading('PICK A MOOD', 'Browse by mood')}<div className="mood-grid">{STYLES.map(([name, term], i) => <button type="button" className={`mood-tile mood-${i + 1}`} key={name} onClick={() => searchYouTube(null, term)}>{name}</button>)}</div></section>;
   const artistShelf = home.artists.length > 0 && <section className="section-block">{Heading('FROM WHAT YOU PLAY AND LIKE', 'Search your artists')}<div className="pw-chip-row artist-row">{home.artists.map(a => { const t = artistArt(a.key); return <button type="button" className="pw-chip artist-chip" key={a.key} onClick={() => searchYouTube(null, a.name)}><span className="cover">{t && <img src={art(t)} alt=""/>}</span>{a.name}</button>; })}</div></section>;
   const exploreView = <div className="home-view discover-view">
     <header className="home-greeting"><h1>Explore</h1><p>Start with a mix, a mood or an artist.</p></header>
@@ -1848,7 +1901,7 @@ useEffect(() => {
     </section>
     {moodTiles}
     {artistShelf}
-    {home.discover.length > 0 && <section className="section-block">{Heading('OUTSIDE YOUR USUAL ARTISTS', 'New for you')}{Rail(home.discover, home.discover, 'large')}</section>}
+    {home.discover.length > 0 && <section className="section-block">{Heading('OUTSIDE YOUR USUAL ARTISTS', 'New to you', null, home.discoverWhy)}{Rail(home.discover, home.discover, 'large')}</section>}
     <section className="section-block">{Heading('THE STARTER MIX', 'All songs')}<div className="track-list">{demoTracks.map((t, i) => TrackRow({ track: t, index: i, context: demoTracks }))}</div></section>
   </div>;
   const topResult = !searching && results[0];
@@ -1976,6 +2029,8 @@ if (!session) {
         {settingsOpen && <section className="pw-settings-panel">
           <div className="pw-settings-heading"><div><span className="eyebrow">YOUR LISTENING SPACE</span><h2>Playback & privacy</h2></div><button className="icon-button" onClick={() => setSettingsOpen(false)} aria-label="Close settings"><X size={18}/></button></div>
           <form className="pw-setting-row pw-name-row" onSubmit={saveDisplayName}><div><strong><label htmlFor="pw-display-name">Your name</label></strong><span>Shown in your Home greeting and to your Together partner.</span></div><div className="pw-name-field"><input id="pw-display-name" type="text" maxLength={MAX_NAME_LENGTH} autoComplete="nickname" placeholder="Your name" value={nameDraft ?? myDisplayName ?? ''} onChange={e => setNameDraft(e.target.value)}/><button type="submit" className="sign-out-button" disabled={nameDraft === null}>Save</button></div></form>
+          <div className="pw-setting-row taste-setting"><div><strong>Music you like</strong><span>Shapes Made for you and Discover on Home. Not shown to your partner.</span></div>{TasteStyles}</div>
+          <div className="pw-setting-row"><div><strong>New music</strong><span>How much of Made for you comes from artists you haven't played.</span></div><div className="pw-mode-buttons" role="group" aria-label="New music">{DISCOVERY.map(([id, label]) => <button type="button" key={id} className={taste.discovery === id ? 'active' : ''} aria-pressed={taste.discovery === id} onClick={() => changeTaste(() => ({ discovery: id }))}>{label}</button>)}</div></div>
           <div className="pw-setting-row"><div><strong>Listening mode</strong><span>Together shares playback with your room partner. Personal keeps your playback separate.</span></div><div className="pw-mode-buttons"><button className={playbackMode === 'together' ? 'active' : ''} onClick={() => changePlaybackMode('together')}>Together</button><button className={playbackMode === 'personal' ? 'active' : ''} onClick={() => changePlaybackMode('personal')}>Personal</button></div></div>
           <div className="pw-setting-row"><div><strong>Share listening activity</strong><span>{shareActivity ? 'Allow PurpleWave to show your current song when listening presence is added.' : 'Keep your current song hidden from shared listening presence.'}</span></div><button className={`pw-toggle ${shareActivity ? 'on' : ''}`} role="switch" aria-checked={shareActivity} onClick={() => changeActivityPrivacy(!shareActivity)}><span/></button></div>
           <div className="pw-setting-row together-status" data-ready={roomReady ? 'true' : 'false'}><div><strong>Together Mode</strong><span>{playbackMode === 'personal' ? 'Off. What you play stays on this device.' : roomStatus}</span></div><span className="together-pill">{playbackMode === 'personal' ? 'Personal' : roomReady ? 'Connected' : 'Not connected'}</span></div>

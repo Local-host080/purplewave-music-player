@@ -2100,6 +2100,10 @@ footer { color: var(--pw-color-text-3); padding-bottom: 22px; }
 .pw-chip-row{display:flex;flex-wrap:wrap;gap:9px}
 .pw-chip{padding:9px 14px;border-radius:999px;border:1px solid var(--line);background:#1a1524;color:#d6c3ff;font-size:12px;text-transform:capitalize;transition:.2s}
 .pw-chip:hover{background:rgba(163,119,255,.13)}
+.pw-chip[aria-pressed="true"], .home-view .pw-chip[aria-pressed="true"]:not(.artist-chip) { border-color: var(--pw-color-border-accent); background: var(--pw-color-accent-fill); color: var(--pw-color-text-on-accent); }
+.taste-row .pw-chip { min-height: var(--pw-target-min); text-transform: none; }
+.pw-setting-row.taste-setting { flex-direction: column; align-items: flex-start; }
+.home-view .section-note { margin: 6px 0 0; color: var(--pw-color-text-2); font-size: var(--pw-text-sm); line-height: 1.5; }
 .queue-entry{display:flex;align-items:center;gap:6px}
 .queue-note{font-size:10px;color:var(--muted);margin:4px 0}
 
