@@ -239,8 +239,9 @@ describe('shared provider switches', () => {
     const app = await open();
     await settle();
     app.click('.primary-button');
+    // The tap asks for the settings once more before it is refused.
+    await waitFor(() => expect(toast(app)).toBe('Music providers could not be loaded. Check your connection and try again.'));
     expect(app.yt.videoId).toBeNull();
-    expect(toast(app)).toBe('Music providers could not be loaded. Check your connection and try again.');
   });
 
   it('settings that cannot be loaded fall back to the saved copy from the last load', async () => {

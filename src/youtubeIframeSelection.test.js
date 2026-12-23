@@ -281,7 +281,7 @@ test('App.jsx makes no direct loadVideoById or cueVideoById call', () => {
   const source = readFileSync(new URL('./App.jsx', import.meta.url), 'utf8');
   const direct = source.split('\n').filter(line => /\.(loadVideoById|cueVideoById)\s*(\?\.)?\s*\(/.test(line));
   assert.deepEqual(direct, []);
-  assert.equal((source.match(/requestPlayerVideo\(player, '(load|cue)'/g) || []).length, 9);
+  assert.equal((source.match(/requestPlayerVideo\(player, '(load|cue)'/g) || []).length, 10);
   assert.equal((source.match(/recordPendingLoad\(pendingLoadRef, initialVideoId, Date\.now\(\)\);\r?\n\s*youtubePlayerRef\.current = new window\.YT\.Player/g) || []).length, 1);
 });
 
