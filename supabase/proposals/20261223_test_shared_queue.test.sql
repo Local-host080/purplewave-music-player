@@ -103,6 +103,31 @@ begin
   perform public.pw_test_is(public.pw_test_as('authenticated', partner_id, format(play_song, room, 'song0000002', second_id)), 'entry gone', 'the second device does not play it again');
   perform public.pw_test_is(public.pw_test_as('authenticated', owner_id, waiting), '', 'a played song has left the queue');
   perform public.pw_test_is(public.pw_test_as('authenticated', partner_id, 'select command_seq from public.pw_publish_room_command(''purplewave-private'', ''song0000009'', 0, true, ''track'', ''pw-test'')'), (before_room.command_seq + 2)::text, 'the six-parameter call still works');
+  perform public.pw_test_is(public.pw_test_as('authenticated', partner_id, format(remove_it, room, second_id)), 'gone', 'removing a song that has started does nothing');
+
+  -- Next also works the other way round, and starting a song by hand takes it out of the queue.
+  perform public.pw_test_as('authenticated', owner_id, format(add_song, room, 'pw-t-8', 'song0000005', 'Five', ''));
+  perform public.pw_test_as('authenticated', owner_id, format(add_song, room, 'pw-t-9', 'song0000006', 'Six', ''));
+  select id into first_id from public.pw_shared_queue where room_id = room and video_id = 'song0000005';
+  perform public.pw_test_is(public.pw_test_as('authenticated', partner_id, format(play_song, room, 'song0000006', first_id)), 'entry gone', 'an entry is only good for its own song');
+  perform public.pw_test_is(public.pw_test_as('authenticated', partner_id, format(play_song, room, 'song0000005', first_id)), (before_room.command_seq + 3)::text, 'the partner can use Next on the owner''s song');
+  perform public.pw_test_is(public.pw_test_as('authenticated', tester_id, format(play_song, 'purplewave-testers', 'song0000006', (select id from public.pw_shared_queue where room_id = room and video_id = 'song0000006'))), 'entry gone', 'the other room cannot play it');
+
+  -- Play, pause and seek leave the queue alone.
+  select * into before_room from public.pw_room where id = room;
+  perform public.pw_test_as('authenticated', owner_id, 'select command_seq from public.pw_publish_room_command(''purplewave-private'', ''song0000006'', 9, false, ''play_pause'', ''pw-test'')');
+  perform public.pw_test_as('authenticated', owner_id, 'select command_seq from public.pw_publish_room_command(''purplewave-private'', ''song0000006'', 9, true, ''seek'', ''pw-test'')');
+  select * into after_room from public.pw_room where id = room;
+  perform public.pw_test_is((after_room.command_seq - before_room.command_seq)::text, '2', 'play, pause and seek are accepted');
+  perform public.pw_test_is(after_room.queue_rev::text, before_room.queue_rev::text, 'and do not change the queue');
+  perform public.pw_test_is(public.pw_test_as('authenticated', owner_id, waiting), 'song0000006', 'the song is still waiting');
+  perform public.pw_test_as('authenticated', partner_id, 'select command_seq from public.pw_publish_room_command(''purplewave-private'', ''song0000006'', 0, true, ''track'', ''pw-test'')');
+  perform public.pw_test_is(public.pw_test_as('authenticated', owner_id, waiting), '', 'started by hand, it leaves the queue');
+
+  for i in 1..100 loop
+    perform public.pw_test_as('authenticated', owner_id, format(add_song, room, 'pw-f-' || i, 'full' || lpad(i::text, 7, '0'), 'Full', ''));
+  end loop;
+  perform public.pw_test_is(public.pw_test_as('authenticated', partner_id, format(add_song, room, 'pw-f-x', 'song0000007', 'X', '')), 'full', 'the queue holds 100 songs');
 end;
 $$;
 

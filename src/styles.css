@@ -2111,6 +2111,11 @@ footer { color: var(--pw-color-text-3); padding-bottom: 22px; }
 .home-view .section-note { margin: 6px 0 0; color: var(--pw-color-text-2); font-size: var(--pw-text-sm); line-height: 1.5; }
 .queue-entry{display:flex;align-items:center;gap:6px}
 .queue-note{font-size:10px;color:var(--muted);margin:4px 0}
+/* The queue shared with the room partner. */
+.room-queue .queue-note { margin: 15px 0 var(--pw-space-2); color: var(--pw-color-text-2); font-size: var(--pw-text-xs); line-height: 1.5; }
+.room-queue .queue-item { min-width: 0; }
+.room-queue .queue-item span { min-width: 0; overflow-wrap: anywhere; }
+.room-queue .queue-item em { display: block; margin-bottom: 2px; color: var(--pw-color-accent-text); font-size: var(--pw-text-2xs); font-style: normal; font-weight: var(--pw-weight-semibold); }
 
 /* Home polish. A short banner once the account has its own music, so that music shows first. */
 .hero-card.compact{min-height:0;padding:20px 26px;align-items:center}

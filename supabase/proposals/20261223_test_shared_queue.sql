@@ -1,5 +1,5 @@
--- PROPOSED, NOT APPLIED. For Test_purplewave (txoezowtmrhrltnkzpsw) only, as migration `shared_queue`.
--- Never run on production without separate approval.
+-- Applied to Test_purplewave (txoezowtmrhrltnkzpsw) only on 2026-12-23, as migration `shared_queue`, with the
+-- owner's approval. Never run on production without separate approval.
 --
 -- One queue per Together room, shared by its two members. It uses the pw_shared_queue table that has
 -- been here since the start but was never used (no rows, no code): it had no room, let only the two

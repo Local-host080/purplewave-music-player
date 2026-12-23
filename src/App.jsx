@@ -109,6 +109,17 @@ const [loginError, setLoginError] = useState('');
   // queue: songs the user added (played first). played: this session's songs in order, for Previous.
   // playContext: the list the current song was picked from, one source of recommendations.
   const [queue, setQueue] = useState([]);
+  // The room's queue, shared by its two members: { rev, items: [{ entryId, addedBy, track }] }, null until it is
+  // loaded. It is used instead of this account's own queue in Together Mode, and never saved on the device.
+  const [roomQueue, setRoomQueue] = useState(null);
+  const [roomQueueFailed, setRoomQueueFailed] = useState(false);
+  const [roomHasQueue, setRoomHasQueue] = useState(true); // false: this database has no shared queue
+  const roomQueueRef = useRef(null);
+  const leavingEntriesRef = useRef(new Set()); // entries this device is playing or removing, not confirmed yet
+  const roomSongsRef = useRef(new Map()); // titles of songs seen in the room's queue; the room row has only the ID
+  const loadRoomQueueRef = useRef(null);
+  const nextTrackRef = useRef(null);
+  const partnerTitleRef = useRef('');
   const [played, setPlayed] = useState({ list: [], pos: -1 });
   const [playContext, setPlayContext] = useState([]);
   const [accountHistory, setAccountHistory] = useState([]); // this account's pw_listening_history, newest first
@@ -248,6 +259,8 @@ const [loginError, setLoginError] = useState('');
   const applyRoomStateRef = useRef(null);
   const reloadRoomRef = useRef(null);
   const roomContextRef = useRef({});
+  // Which queue this account uses now: the room's in Together Mode, its own otherwise.
+  const sharedQueue = Boolean(ROOM_ID) && playbackMode === 'together' && roomHasQueue;
   roomContextRef.current = { mode: playbackMode, userId: session?.user?.id, ready: roomReady };
   const [driftMonitor] = useState(createDriftMonitor);
   const roomTickRef = useRef(null);
@@ -380,6 +393,45 @@ useEffect(() => {
   let liveUpdatesFailed = false;
   let subscribed = false;
 
+  // The shared queue. Every change raises queue_rev on the room row, so it arrives, is polled and recovers
+  // after a reconnect like any other room row. The queue is then read together with its revision, one read
+  // at a time, so an older answer never replaces a newer one.
+  const showQueue = (row) => {
+    const before = roomQueueRef.current;
+    const items = (row.pw_shared_queue || []).map(e => ({ entryId: e.id, addedBy: e.added_by, track: { id: e.video_id, title: e.title, artist: e.artist || '', duration: 'YouTube', thumbnail: thumb(e.video_id) } })).sort((a, b) => a.entryId - b.entryId);
+    const missingFrom = (list, others) => list.filter(i => i.addedBy !== session.user.id && !others.some(o => o.entryId === i.entryId));
+    const added = before ? missingFrom(items, before.items) : [];
+    const removed = before ? missingFrom(before.items, items).filter(i => i.track.id !== row.current_video_id && !leavingEntriesRef.current.has(i.entryId)) : [];
+    items.forEach(i => roomSongsRef.current.set(i.track.id, i.track));
+    leavingEntriesRef.current.forEach(id => { if (!items.some(i => i.entryId === id)) leavingEntriesRef.current.delete(id); });
+    roomQueueRef.current = { rev: Number(row.queue_rev), items };
+    setRoomQueue(roomQueueRef.current);
+    const [news, verb] = added.length ? [added, 'added'] : [removed, 'removed'];
+    if (news.length) setToast(`${partnerTitleRef.current} ${verb} ${news.length > 1 ? `${news.length} songs` : news[0].track.title} ${verb === 'added' ? 'to' : 'from'} the queue`);
+  };
+  let queueRead = null;
+  let queueReadAfter = null;
+  let queueRevAsked = -1;
+  const loadQueue = () => {
+    if (queueRead) return queueReadAfter ||= queueRead.then(() => { queueReadAfter = null; return loadQueue(); });
+    queueRead = checkRoom(supabase.from('pw_room').select('id, queue_rev, current_video_id, pw_shared_queue(id, added_by, video_id, title, artist)').eq('id', ROOM_ID).maybeSingle()).then(({ row, message }) => {
+      queueRead = null;
+      if (!active) return;
+      setRoomQueueFailed(!row);
+      if (row) showQueue(row);
+      else { queueRevAsked = -1; console.error('Could not load the shared queue:', message || 'no answer'); } // the next room row asks again
+    });
+    return queueRead;
+  };
+  loadRoomQueueRef.current = loadQueue;
+  const noteQueueRev = (row) => {
+    setRoomHasQueue(row.queue_rev != null);
+    const rev = Number(row.queue_rev);
+    if (row.queue_rev == null || rev <= queueRevAsked || rev <= (roomQueueRef.current?.rev ?? -1)) return;
+    queueRevAsked = rev;
+    loadQueue();
+  };
+
   // Bounded: a hung lookup times out, and failures retry on a fixed schedule before reporting unavailable.
   const refreshRoomState = async () => {
     clearTimeout(retryTimer);
@@ -417,6 +469,7 @@ useEffect(() => {
     // "Checking Together room..." until the next room command (#36).
     setRoomStatus(liveUpdatesFailed ? ROOM_STATUS_TEXT.liveUnavailable : ROOM_STATUS_TEXT.connected);
     setRoomReady(true);
+    noteQueueRev(row);
 
     // Ignore duplicate or out-of-order room events. The database assigns each
     // command an atomic sequence number, so older realtime deliveries cannot
@@ -455,7 +508,7 @@ useEffect(() => {
       if (localPickRef.current !== row.current_video_id) localPickRef.current = null;
       const knownTrack = [...demoTracks, ...results, ...knownTracksRef.current].find(
         (track) => track.id === row.current_video_id
-      );
+      ) || roomSongsRef.current.get(row.current_video_id);
       // The room carries only the video ID, so keep the details already showing for that video.
       // `results` here can be stale, and a room echo of our own search pick would lose its title.
       setCurrent((shown) => knownTrack || (shown?.id === row.current_video_id ? shown : {
@@ -575,8 +628,57 @@ useEffect(() => {
     window.removeEventListener('online', onBack);
     document.removeEventListener('visibilitychange', onBack);
     if (roomChannel) supabase.removeChannel(roomChannel);
+    // The room's queue goes with the room: not into Personal Mode, nor to another account.
+    loadRoomQueueRef.current = null;
+    clearRoomQueue();
   };
 }, [session?.user?.id, playbackMode, modeKnown]);
+
+function clearRoomQueue() {
+  roomQueueRef.current = null;
+  leavingEntriesRef.current.clear();
+  roomSongsRef.current.clear();
+  setRoomQueue(null);
+  setRoomQueueFailed(false);
+}
+// The songs waiting in the room's queue, in order, without those this device has just played or removed.
+const waitingInRoom = () => (roomQueueRef.current?.items || []).filter(i => !leavingEntriesRef.current.has(i.entryId));
+function markLeaving(entryId, leaving) {
+  if (leaving) leavingEntriesRef.current.add(entryId); else leavingEntriesRef.current.delete(entryId);
+  setRoomQueue(shown => shown && { ...shown });
+}
+
+// Adds to or removes from the room's queue. Answers what the server did, or null when it did nothing.
+async function changeRoomQueue(fn, args) {
+  if (!roomReady) { setToast('Not connected to your room. Try again in a moment.'); return null; }
+  const userId = session.user.id;
+  const send = async () => {
+    const request = supabase.rpc(fn, { p_room_id: ROOM_ID, ...args });
+    return request.abortSignal && AbortSignal.timeout ? request.abortSignal(AbortSignal.timeout(ROOM_COMMAND_TIMEOUT_MS)) : request;
+  };
+  let { data, error } = await send();
+  // No answer from the database (its errors have a code of five characters or more): ask once more. If the
+  // first request did arrive, its ID makes the second one do nothing.
+  if (error && !/^\w{5,}$/.test(error.code || '') && roomContextRef.current.userId === userId) ({ data, error } = await send());
+  if (roomContextRef.current.userId !== userId || roomContextRef.current.mode !== 'together') return null;
+  if (error) {
+    console.error('Could not change the shared queue:', error.message);
+    setToast('Could not change the shared queue. Try again.');
+    return null;
+  }
+  loadRoomQueueRef.current?.();
+  return data;
+}
+async function addToRoomQueue(track) {
+  const answer = await changeRoomQueue('pw_add_to_room_queue', { p_request_id: makeRoomCommandId(), p_video_id: track.id, p_title: track.title || 'YouTube song', p_artist: track.artist || '' });
+  if (answer) setToast({ already: 'Already in the shared queue', full: 'The shared queue is full' }[answer] || 'Added to the shared queue');
+}
+async function removeFromRoomQueue(item) {
+  markLeaving(item.entryId, true);
+  const answer = await changeRoomQueue('pw_remove_from_room_queue', { p_entry_id: item.entryId });
+  if (!answer) markLeaving(item.entryId, false);
+  else setToast(answer === 'gone' ? 'That song had already left the queue' : 'Removed from the shared queue');
+}
 
 function makeRoomCommandId() {
   try { return window.crypto?.randomUUID?.() || `pw-${Date.now()}-${Math.random().toString(36).slice(2)}`; }
@@ -609,29 +711,43 @@ function roomPositionFor(videoId) {
   return playbackMode === 'together' && room && videoId && room.videoId === videoId ? roomPositionAt(room, serverClock.now()) : null;
 }
 
-async function publishRoomCommand(track, position, shouldPlay, commandType) {
+// entry: { entryId, required } when the song is waiting in the room's queue. required (Next and the end of a
+// song): the server refuses the command if the entry is gone by then.
+async function publishRoomCommand(track, position, shouldPlay, commandType, entry = null) {
   const commandId = makeRoomCommandId();
   const authorized = isAllowedRoomUser(session?.user?.id);
   if (!authorized || !roomReady) {
     diagnosticsRef.current?.record('together', 'command-skipped', { commandId, commandType, reason: authorized ? 'room-not-ready' : 'not-authorized' });
     roomOutOfSyncRef.current = true;
+    if (entry) markLeaving(entry.entryId, false);
     return;
   }
   const userId = session.user.id;
+  const serial = playSerialRef.current;
   const requestedAt = Date.now();
   ownRoomCommandsRef.current.add(commandId);
   roomPlaybackRef.current = null;
   const sent = await roomCommandQueue.enqueue({ userId, getContext: () => roomContextRef.current }, () => {
     // The song played on while an earlier command was being sent.
     const waited = shouldPlay ? (Date.now() - requestedAt) / 1000 : 0;
-    return sendRoomCommand(commandId, track, position + (waited < SEEK_TOLERANCE_S ? 0 : waited), shouldPlay, commandType);
+    return sendRoomCommand(commandId, track, position + (waited < SEEK_TOLERANCE_S ? 0 : waited), shouldPlay, commandType, entry);
   });
   if (roomContextRef.current.userId !== userId) return; // signed out meanwhile: this is another account's room
   if (sent.skipped) roomOutOfSyncRef.current = true;
+  if (entry && (sent.skipped || sent.failed)) markLeaving(entry.entryId, false);
+  if (sent.entryGone) {
+    // If the room is on a newer command, the partner's device moved on first: follow it. Otherwise the song
+    // was removed just before it was to play: go on to the next one, unless something else was started here.
+    const seen = lastRoomCommandSeqRef.current;
+    const [{ row }] = await Promise.all([checkRoom(supabase.from('pw_room').select('*').eq('id', ROOM_ID).maybeSingle()), loadRoomQueueRef.current?.()]);
+    if (roomContextRef.current.userId !== userId) return;
+    if (roomContextRef.current.mode === 'together' && row && Number(row.command_seq) === seen && lastRoomCommandSeqRef.current === seen && playSerialRef.current === serial) nextTrackRef.current();
+    else roomOutOfSyncRef.current = true;
+  }
   settleOwnCommand(commandId);
 }
 
-async function sendRoomCommand(commandId, track, position, shouldPlay, commandType) {
+async function sendRoomCommand(commandId, track, position, shouldPlay, commandType, entry) {
   const userId = session.user.id;
   const requestStartedAt = performance.now();
   const sentAt = Date.now();
@@ -643,17 +759,19 @@ async function sendRoomCommand(commandId, track, position, shouldPlay, commandTy
     p_is_playing: Boolean(shouldPlay),
     p_command_type: commandType,
     p_command_id: commandId,
+    ...(entry?.required && { p_queue_entry_id: entry.entryId }),
   });
   const { data, error } = await (request.abortSignal && AbortSignal.timeout ? request.abortSignal(AbortSignal.timeout(ROOM_COMMAND_TIMEOUT_MS)) : request);
   if (roomContextRef.current.userId !== userId) return {};
   if (error) {
     diagnosticsRef.current?.record('together', 'command-failed', { commandId, commandType, message: error.message });
+    if (error.code === 'PW001') return { entryGone: true };
     console.error(`Could not sync PurpleWave ${commandType}:`, error.message);
     setToast('Could not sync with your room partner');
     // Later commands were made on top of this one: drop them too and go back to what the room has.
     roomCommandQueue.invalidate();
     roomOutOfSyncRef.current = true;
-    return {};
+    return { failed: true };
   }
   const row = Array.isArray(data) ? data[0] : data;
   diagnosticsRef.current?.record('together', 'command-ack', {
@@ -672,7 +790,7 @@ async function sendRoomCommand(commandId, track, position, shouldPlay, commandTy
 }
 
 // positionOverride: a known start position (a confirmed YouTube video keeps playing where it was).
-async function publishRoomState(track, shouldPlay, commandType = 'playback', positionOverride = null) {
+async function publishRoomState(track, shouldPlay, commandType = 'playback', positionOverride = null, entry = null) {
   if (!session?.user?.id) return;
   const position = positionOverride !== null ? positionOverride
     : track?.id === current?.id && youtubePlayerRef.current
@@ -687,7 +805,7 @@ async function publishRoomState(track, shouldPlay, commandType = 'playback', pos
     if (error) { console.error('Could not save personal playback:', error.message); setToast('Could not save personal playback'); }
     return;
   }
-  await publishRoomCommand(track, position, shouldPlay, commandType);
+  await publishRoomCommand(track, position, shouldPlay, commandType, entry);
 }
 
 function sendYouTubeCommand(command) {
@@ -1700,7 +1818,7 @@ useEffect(() => { retrySharingOffRef.current(); }, [shareChoice?.unsaved, shareC
 
   // startSeconds is 0 for every song tap; only a confirmed YouTube video passes where it is playing.
   // options: context (the list it was picked from), historyPos (Previous/Next through played songs),
-  // auto (chosen by the recommender, so an unavailable video is skipped).
+  // auto (chosen by the recommender, so an unavailable video is skipped), next (the room queue's next song).
   function playTrack(track, startSeconds = 0, options = {}) {
     diagnosticsRef.current?.record('playback', 'track-request', { videoId: track?.id || null, source: 'local' });
     if (!youtubeAllowed && providersUnknown && !options.asked) {
@@ -1732,12 +1850,15 @@ useEffect(() => { retrySharingOffRef.current(); }, [shareChoice?.unsaved, shareC
     }
     // Not ready yet: the song starts with the player, so there is nothing to tap.
     setNeedsUserPlay(false);
-    publishRoomState(track, true, 'track', startSeconds);
+    // The server takes a song that starts out of the room's queue; it leaves this screen at once.
+    const waiting = sharedQueue && waitingInRoom().find(i => i.track.id === track.id);
+    if (waiting) markLeaving(waiting.entryId, true);
     playSerialRef.current += 1;
+    publishRoomState(track, true, 'track', startSeconds, waiting ? { entryId: waiting.entryId, required: Boolean(options.next) } : null);
     autoPickedRef.current = options.auto ? { videoId: track.id, skips: autoPickedRef.current.skips } : { videoId: null, skips: 0 };
     // A played song leaves the manual queue. Previous/Next through this session's songs move the
     // position; any other song is added after it (dropping anything that was ahead).
-    setQueue(prev => prev.filter(t => t.id !== track.id));
+    if (!sharedQueue) setQueue(prev => prev.filter(t => t.id !== track.id));
     setPlayed(prev => {
       if (Number.isInteger(options.historyPos)) return { ...prev, pos: options.historyPos };
       if (prev.list[prev.pos]?.id === track.id) return prev;
@@ -1881,10 +2002,19 @@ useEffect(() => { retrySharingOffRef.current(); }, [shareChoice?.unsaved, shareC
   // Next: the manual queue first, then forward through songs already played this session (after
   // Previous), then the best recommendation for the current song. With nothing at hand it searches for
   // the current artist once; if that finds nothing it says so and leaves the player as it is.
-  function nextTrack() {
+  function nextTrack(queueLoaded) {
     diagnosticsRef.current?.record('playback', 'next-request', { videoId: current?.id || null, mode: playbackMode, playing });
     if (!youtubeAllowed) { setToast(playbackBlockedText); return; }
-    if (queue.length) { playTrack(shuffle ? queue[Math.floor(Math.random() * queue.length)] : queue[0]); return; }
+    if (sharedQueue) {
+      // In the order it was added, also with shuffle on: both people see what comes next.
+      const next = waitingInRoom()[0];
+      if (next) { playTrack(next.track, 0, { next: true }); return; }
+      if (!roomQueueRef.current && roomReady && queueLoaded !== true) {
+        const serial = playSerialRef.current;
+        loadRoomQueueRef.current?.().then(() => { if (serial === playSerialRef.current) nextTrackRef.current(true); });
+        return;
+      }
+    } else if (queue.length) { playTrack(shuffle ? queue[Math.floor(Math.random() * queue.length)] : queue[0]); return; }
     if (played.pos >= 0 && played.pos < played.list.length - 1 && played.list[played.pos]?.id === current?.id) {
       playTrack(played.list[played.pos + 1], 0, { historyPos: played.pos + 1 });
       return;
@@ -1896,6 +2026,7 @@ useEffect(() => { retrySharingOffRef.current(); }, [shareChoice?.unsaved, shareC
     const seedKey = artistKey(current);
     recommendationSearch(artistQuery(current) || 'new music this week').then(tracks => {
       if (serial !== playSerialRef.current) return; // the user has moved on meanwhile
+      if (waitingInRoom().length) { nextTrackRef.current(); return; } // a song was queued meanwhile
       setSeedRecs({ forArtist: seedKey, tracks });
       const found = choose(tracks);
       if (found) playTrack(found, 0, { auto: true });
@@ -1905,6 +2036,7 @@ useEffect(() => { retrySharingOffRef.current(); }, [shareChoice?.unsaved, shareC
       if (serial === playSerialRef.current) setToast(err?.provider ? err.message : 'Could not find a next song. Search for something new.');
     });
   }
+  nextTrackRef.current = nextTrack;
   const repeatCurrent = () => playTrack(current, 0, { historyPos: played.pos });
 
   // A recommended song YouTube cannot play is skipped (up to three in a row); a song the user chose
@@ -1968,6 +2100,7 @@ useEffect(() => { retrySharingOffRef.current(); }, [shareChoice?.unsaved, shareC
     setToast(alreadyLiked ? 'Removed from Liked Songs' : 'Added to Liked Songs');
   }
   function addToQueue(track) {
+    if (sharedQueue) { addToRoomQueue(track); return; }
     setQueue(prev => [...prev.filter(t => t.id !== track.id), track]);
     setToast(queue.some(t => t.id === track.id) ? 'Moved to the end of the queue' : 'Added to queue');
   }
@@ -2124,11 +2257,17 @@ useEffect(() => { retrySharingOffRef.current(); }, [shareChoice?.unsaved, shareC
   // load). Their favourites and history are private, and never requested.
   const sharedBy = ROOM_ID === NICKNAME_ROOM_ID ? greetingPicks?.nickname : partnerPresence?.name || partnerActivity?.name || 'your partner';
   const partnerTitle = sharedBy && sharedBy[0].toUpperCase() + sharedBy.slice(1);
+  partnerTitleRef.current = partnerTitle || 'Your partner';
   const partnerSong = partnerActivity?.song;
   const activityView = ROOM_ID && <section className="partner-activity" aria-label="Partner's listening activity" data-listening={partnerSong ? 'true' : undefined}>
     <span className="cover" aria-hidden="true">{partnerSong ? <img src={thumb(partnerSong.id)} alt=""/> : <Music2 size={18}/>}</span>
     {partnerSong ? <div><small>{partnerTitle} is listening to</small><strong>{partnerSong.title}</strong>{partnerSong.artist && <small>{partnerSong.artist}</small>}</div>
       : <div><small>{partnerActivity ? `${partnerTitle} is not listening right now` : `Nothing to show. If ${sharedBy} shares listening activity, the song appears here.`}</small></div>}
+  </section>;
+  const roomSongs = sharedQueue && roomQueue ? waitingInRoom() : [];
+  const roomQueueView = <section className="room-queue" aria-label="Shared queue">
+    <p className="queue-note" role="status">{!roomReady ? 'Reconnecting to your room. The queue may be out of date.' : !roomQueue ? (roomQueueFailed ? 'Could not load the queue. Trying again.' : 'Loading the queue...') : roomSongs.length ? `You and ${sharedBy} share this queue. It plays in this order.` : `Nothing queued. Songs you or ${sharedBy} add play next; until then PurpleWave picks.`}</p>
+    {roomSongs.map((item, i) => <div className="queue-entry" key={item.entryId}><button className="queue-item" onClick={() => playTrack(item.track)}><img src={thumb(item.track.id)} alt=""/><span>{i === 0 && <em>Next</em>}{item.track.title}<small>{item.track.artist}</small><small>Added by {item.addedBy === userId ? 'you' : sharedBy}</small></span><Play size={15}/></button>{item.addedBy === userId && <button className="icon-button" aria-label={`Remove ${item.track.title} from queue`} disabled={!roomReady} onClick={() => removeFromRoomQueue(item)}><X size={15}/></button>}</div>)}
   </section>;
   const sharedWithMe = ROOM_ID && playlistsReady ? playlists.filter(p => p.roomId === ROOM_ID && p.ownerId !== session?.user?.id) : [];
   const sharedTracks = uniqueTracks(sharedWithMe.flatMap(p => [...p.tracks].reverse())).slice(0, 8);
@@ -2349,7 +2488,7 @@ if (!session) {
         </div>
       </main>
 
-      {queueOpen && <div className="queue-panel"><div className="queue-header"><strong>Up next</strong><button className="icon-button" aria-label="Close queue" onClick={() => setQueueOpen(false)}><X/></button></div><div className="now-playing-label">NOW PLAYING</div>{current && <div className="queue-current"><img src={thumb(current.id)} alt=""/><div><strong>{current.title}</strong><span>{current.artist}</span></div></div>}<div className="now-playing-label">NEXT IN QUEUE</div>{queue.filter(t => t.id !== current?.id).map(t=><div className="queue-entry" key={t.id}><button className="queue-item" onClick={() => playTrack(t)}><img src={thumb(t.id)} alt=""/><span>{t.title}<small>{t.artist}</small></span><Play size={15}/></button><button className="icon-button" aria-label={`Remove ${t.title} from queue`} onClick={() => setQueue(prev => prev.filter(q => q.id !== t.id))}><X size={15}/></button></div>)}{!queue.length && <p className="queue-note">Songs you add with the queue button play first.</p>}{upNextPreview && !queue.length && <><div className="now-playing-label">RECOMMENDED NEXT</div><button className="queue-item" onClick={() => playTrack(upNextPreview, 0, { auto: true })}><img src={upNextPreview.thumbnail || thumb(upNextPreview.id)} alt=""/><span>{upNextPreview.title}<small>{upNextPreview.artist}</small></span><Play size={15}/></button></>}</div>}
+      {queueOpen && <div className="queue-panel"><div className="queue-header"><strong>{sharedQueue ? 'Shared queue' : 'Up next'}</strong><button className="icon-button" aria-label="Close queue" onClick={() => setQueueOpen(false)}><X/></button></div><div className="now-playing-label">NOW PLAYING</div>{current && <div className="queue-current"><img src={thumb(current.id)} alt=""/><div><strong>{current.title}</strong><span>{current.artist}</span></div></div>}{sharedQueue ? roomQueueView : <><div className="now-playing-label">NEXT IN QUEUE</div>{queue.filter(t => t.id !== current?.id).map(t=><div className="queue-entry" key={t.id}><button className="queue-item" onClick={() => playTrack(t)}><img src={thumb(t.id)} alt=""/><span>{t.title}<small>{t.artist}</small></span><Play size={15}/></button><button className="icon-button" aria-label={`Remove ${t.title} from queue`} onClick={() => setQueue(prev => prev.filter(q => q.id !== t.id))}><X size={15}/></button></div>)}{!queue.length && <p className="queue-note">Songs you add with the queue button play first.</p>}{upNextPreview && !queue.length && <><div className="now-playing-label">RECOMMENDED NEXT</div><button className="queue-item" onClick={() => playTrack(upNextPreview, 0, { auto: true })}><img src={upNextPreview.thumbnail || thumb(upNextPreview.id)} alt=""/><span>{upNextPreview.title}<small>{upNextPreview.artist}</small></span><Play size={15}/></button></>}</>}</div>}
 
       <YoutubeDock dock={youtubeDock} setDock={setYoutubeDock} mode={videoDisplayMode} setMode={setVideoDisplayMode} activeView={activeView} playerExpanded={playerExpanded} playerRef={playerRef} playerError={playerError || (playerApiFailed ? 'The YouTube player could not load. Check your connection; PurpleWave will try again.' : '')} current={current} needsUserPlay={needsUserPlay} playerLoading={!playerReady} playing={playing} startRemotePlayback={startRemotePlayback} pointerDiagnostics={pointerDiagnosticsRef.current} diagnostics={diagnosticsRef.current} />
 
