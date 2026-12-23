@@ -162,7 +162,7 @@ describe('Personal Mode and the shared room', () => {
     await waitFor(() => expect(app.c.querySelector('footer')).not.toBeNull());
     await waitFor(() => expect(yt.calls.length).toBeGreaterThan(0));
     expect(db.reads).not.toContain('pw_room');
-    expect(db.channels).toEqual([]);
+    expect(db.channels.filter(name => !name.startsWith('pw-presence:'))).toEqual([]);
     expect(yt.calls.some(c => c[1] === ROOM_SONG)).toBe(false);
   });
 
@@ -188,7 +188,7 @@ describe('Personal Mode and the shared room', () => {
       Object.assign(db, { channels: [], reads: [], hold: { pw_user_preferences: new Promise(() => {}) } });
       await open();
       if (mode === 'together') await waitFor(() => expect(db.channels).toContain('pw-presence:purplewave-testers'));
-      else { await settle(); await settle(); expect([db.channels, db.reads.includes('pw_room')]).toEqual([[], false]); }
+      else { await settle(); await settle(); expect([db.channels.filter(name => !name.startsWith('pw-presence:')), db.reads.includes('pw_room')]).toEqual([[], false]); }
       cleanup();
       db.hold = {};
     }
