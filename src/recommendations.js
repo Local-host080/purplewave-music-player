@@ -26,7 +26,16 @@ export const isLabel = track => LABEL_KEYS.test(artistKey(track));
 
 const TITLE_NOISE = new Set(['official', 'music', 'video', 'audio', 'lyric', 'lyrics', 'lyrical', 'visualizer', 'visualiser', 'full', 'song', 'songs', 'hd', 'hq', '4k', 'with', 'version']);
 const tidy = text => text.replace(/[()[\]{}]/g, ' ').replace(/[\p{L}\p{M}\p{N}]+/gu, word => (TITLE_NOISE.has(word.toLowerCase()) ? ' ' : word)).replace(/\s+/g, ' ').trim();
-const titleParts = track => String(track?.title || '').split('|').map(tidy).filter(part => /\p{L}/u.test(part));
+// Home compares the same few hundred titles many times over, so each is taken apart once.
+const partsOf = new Map();
+const titleParts = track => {
+  const title = String(track?.title || '');
+  if (!partsOf.has(title)) {
+    if (partsOf.size >= 2000) partsOf.clear();
+    partsOf.set(title, title.split('|').map(tidy).filter(part => /\p{L}/u.test(part)));
+  }
+  return partsOf.get(title);
+};
 
 // The same song is often uploaded several times ("Yellow", "Coldplay - Yellow (Official Video)").
 export function songKey(track) {

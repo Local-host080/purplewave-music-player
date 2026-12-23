@@ -5,7 +5,7 @@ import { getYoutubeDockKeyboardState, isTypingTarget } from './youtubeDockKeyboa
 // Landscape phones are too short to stack the dock above protected content, so the dock gets its own
 // right-hand column and the page and Now Playing overlay are padded away from it (#36).
 export const isSideDockLayout = (width = innerWidth, height = innerHeight) => height <= 500 && width > height;
-export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, playerExpanded, playerRef, playerError, current, needsUserPlay, playing, startRemotePlayback, pointerDiagnostics, diagnostics }) {
+export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, playerExpanded, playerRef, playerError, current, needsUserPlay, playerLoading, playing, startRemotePlayback, pointerDiagnostics, diagnostics }) {
   const panelRef = useRef(null);
   const dragRef = useRef(null);
   // Set when a pointer drag commits, so the click the browser fires on release does not undo it.
@@ -258,6 +258,7 @@ export default function YoutubeDock({ dock, setDock, mode, setMode, activeView, 
     <span id="youtube-dock-help" className="pw-visually-hidden">With this handle focused, use arrow keys to move the player 40 pixels. Press Shift and Left or Right to dock it to that edge. Press H to hide it. Focus the edge handle and press Enter or Space to restore it.</span>
     <div className="youtube-embed" aria-label="Official YouTube video player"><div ref={playerRef} id="purplewave-youtube-player" /></div>
     {playerError && <div className="youtube-player-message error" role="status"><span>{playerError}</span>{current?.id && <a href={`https://www.youtube.com/watch?v=${encodeURIComponent(current.id)}`} target="_blank" rel="noreferrer">Open in YouTube</a>}</div>}
-    {!playerError && needsUserPlay && playing && <div className="youtube-player-message" role="status"><span>Tap to start playback on this device.</span><button onClick={startRemotePlayback}>Tap to play</button></div>}
+    {!playerError && playerLoading && playing && <div className="youtube-player-message" role="status"><span>Loading the YouTube player…</span></div>}
+    {!playerError && !playerLoading && needsUserPlay && playing && <div className="youtube-player-message" role="status"><span>Tap to start playback on this device.</span><button onClick={startRemotePlayback}>Tap to play</button></div>}
   </section>;
 }

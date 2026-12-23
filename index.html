@@ -5,10 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#100d18" />
     <meta name="description" content="PurpleWave — your personal music space." />
+    <!-- Outside the app's stylesheet, and not blocking: a slow font server must not hold back the page. -->
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;family=Space+Grotesk:wght@400;500;600;700&amp;display=swap" media="print" onload="this.media='all'" />
     <title>PurpleWave — Music Player</title>
   </head>
   <body>
-    <div id="root"></div>
+    <!-- Shown until the app has loaded and knows whether someone is signed in; App.jsx renders the same mark. -->
+    <div id="root"><main class="login-screen app-loading" aria-busy="true" aria-label="Loading PurpleWave"><div class="login-brand-mark"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M6 12c0-1.7.7-3.2 1.8-4.2"/><circle cx="12" cy="12" r="2"/><path d="M18 12c0 1.7-.7 3.2-1.8 4.2"/></svg></div></main></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

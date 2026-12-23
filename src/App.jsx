@@ -73,11 +73,16 @@ const hasVideoStarted = player => {
 const QUEUE_VERSION = 2;
 const readSaved = (snapshot, field, fallback) =>
   snapshot.queueVersion === QUEUE_VERSION && snapshot[field] ? snapshot[field] : fallback;
+// How long YouTube's script or player may take before it counts as failed; a slow phone connection needs a while.
+const PLAYER_LOAD_LIMIT_MS = 20000;
+// Time for a stream that still had a connection to carry on by itself before the song is loaded again.
+const RECONNECT_GRACE_MS = 2000;
 const AUTO_SKIP_ERRORS = new Set([5, 100, 101, 150]);
 const STARTER_IDS = demoTracks.map(t => t.id);
 
 function App() {
   const [session, setSession] = useState(null);
+  const [authChecked, setAuthChecked] = useState(false); // whether a saved sign-in has been looked for
   const ROOM_ID = getRoomIdForUser(session?.user?.id);
 const [loginEmail, setLoginEmail] = useState('');
 const [loginPassword, setLoginPassword] = useState('');
@@ -110,6 +115,7 @@ const [loginError, setLoginError] = useState('');
   const [seedRecs, setSeedRecs] = useState({ forArtist: '', tracks: [] });
   const [homeSearched, setHomeSearched] = useState({});
   const [homeStatus, setHomeStatus] = useState('idle');
+  const [homeAttempt, setHomeAttempt] = useState(0);
   const [mix, setMix] = useState(null); // the open mix: { id, title, why, status, tracks }
   const [songMenu, setSongMenu] = useState(null); // song whose actions are shown
   const [accountLoad, setAccountLoad] = useState({ failed: false, attempt: 0 }); // favourites or history could not be read
@@ -131,6 +137,11 @@ const [loginError, setLoginError] = useState('');
   const [roomStatus, setRoomStatus] = useState('Connecting room...');
   const [roomReady, setRoomReady] = useState(false);
   const [playbackMode, setPlaybackMode] = useState('together');
+  // The account whose saved mode is loaded. Until then the mode is a guess, and the room must stay closed: a
+  // Personal Mode account used to pick up, and play, the room's song while its settings were on the way. The
+  // recovery snapshot remembers the mode, so only an account's first sign-in on a device has to wait.
+  const [modeOwner, setModeOwner] = useState(null);
+  const modeKnown = Boolean(session?.user?.id) && modeOwner === session.user.id;
   const [shareActivity, setShareActivity] = useState(true);
   const [preferencesReady, setPreferencesReady] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -241,6 +252,8 @@ const [loginError, setLoginError] = useState('');
   roomContextRef.current = { mode: playbackMode, userId: session?.user?.id, ready: roomReady };
   const [driftMonitor] = useState(createDriftMonitor);
   const roomTickRef = useRef(null);
+  const pausedTickRef = useRef(null);
+  const pausedTicksRef = useRef(0); // clock ticks in a row that the song was found paused
   const endedWaitRef = useRef(null); // a song ended here and another device, or a reconnect, should move on
   const roomControllerIdRef = useRef(null);
   const roomPlaybackCommandRef = useRef(null);
@@ -323,9 +336,13 @@ const [loginError, setLoginError] = useState('');
 
 useEffect(() => {
   let active = true;
+  // An expired sign-in is renewed over the network first. Without a connection that takes long, so the
+  // sign-in form does not wait for it for ever.
+  const checked = () => { if (active) setAuthChecked(true); };
+  const timer = setTimeout(checked, 8000);
   supabase.auth.getSession().then(({ data }) => {
     if (active) setSession(data.session);
-  });
+  }).finally(checked);
 
   const { data: listener } = supabase.auth.onAuthStateChange(
     (_event, session) => {
@@ -335,6 +352,7 @@ useEffect(() => {
 
   return () => {
     active = false;
+    clearTimeout(timer);
     listener.subscription.unsubscribe();
   };
 }, []);
@@ -350,6 +368,8 @@ useEffect(() => {
     setRoomReady(false);
     return;
   }
+  // Personal Mode has no use for the room: nothing from it is applied or shown.
+  if (!modeKnown || playbackMode !== 'together') { setRoomReady(false); setRoomStatus(ROOM_STATUS_TEXT.checking); return; }
 
   let active = true;
   let retryTimer = null;
@@ -554,7 +574,7 @@ useEffect(() => {
     document.removeEventListener('visibilitychange', onBack);
     if (roomChannel) supabase.removeChannel(roomChannel);
   };
-}, [session?.user?.id, playbackMode]);
+}, [session?.user?.id, playbackMode, modeKnown]);
 
 function makeRoomCommandId() {
   try { return window.crypto?.randomUUID?.() || `pw-${Date.now()}-${Math.random().toString(36).slice(2)}`; }
@@ -703,8 +723,14 @@ useEffect(() => {
 useEffect(() => {
   if (!session) return;
 
+  let ready = false;
+  let frameFailed = false;
+  let readyTimer = null;
   const createPlayer = () => {
     if (!window.YT?.Player || !playerRef.current || youtubePlayerRef.current) return;
+    frameFailed = false;
+    clearTimeout(readyTimer);
+    readyTimer = setTimeout(() => { frameFailed = true; setPlayerApiFailed(true); }, PLAYER_LOAD_LIMIT_MS);
     const initialVideoId = current?.id || demoTracks[0].id;
     clearIframeCandidate();
     recordPendingLoad(pendingLoadRef, initialVideoId, Date.now());
@@ -718,6 +744,8 @@ useEffect(() => {
       },
       events: {
         onReady: (event) => {
+          ready = true;
+          clearTimeout(readyTimer);
           diagnosticsRef.current?.record('youtube', 'player-ready', { videoId: current?.id || null });
           setPlayerReady(true);
           setPlayerError('');
@@ -774,16 +802,23 @@ useEffect(() => {
 
   // A script that fails to load (offline, blocked) left no player and no message, for good: it is now
   // removed and loaded again when the connection returns, the tab is shown, or after a short wait.
+  // That script only adds a second one, which can fail or hang by itself. YouTube's loader does nothing
+  // while its own YT.loading mark is set, so the mark goes too.
   let script = null;
   let retryTimer = null;
+  const widgetScript = () => document.getElementById('www-widgetapi-script');
   const onScriptError = () => {
+    if (window.YT?.Player) return;
     diagnosticsRef.current?.record('youtube', 'api-load-failed');
     script?.remove();
     script = null;
+    widgetScript()?.remove();
+    window.YT = undefined;
     setPlayerApiFailed(true);
     clearTimeout(retryTimer);
     retryTimer = setTimeout(loadApiScript, 15000);
   };
+  const onScriptLoad = () => widgetScript()?.addEventListener('error', onScriptError);
   function loadApiScript() {
     if (window.YT?.Player || youtubePlayerRef.current) return;
     clearTimeout(retryTimer);
@@ -797,8 +832,23 @@ useEffect(() => {
       document.head.appendChild(script);
     }
     script.addEventListener('error', onScriptError);
+    script.addEventListener('load', onScriptLoad);
+    retryTimer = setTimeout(onScriptError, PLAYER_LOAD_LIMIT_MS);
   }
   const retryWhenVisible = () => { if (document.visibilityState !== 'hidden' && !script) loadApiScript(); };
+  // The player's own page can fail too, and YouTube reports nothing then. After a while say so; make a new
+  // player when the connection returns, or when the tab is shown again after that.
+  const recreatePlayer = event => {
+    const player = youtubePlayerRef.current;
+    if (!player || ready || document.visibilityState === 'hidden' || (event.type !== 'online' && !frameFailed)) return;
+    diagnosticsRef.current?.record('youtube', 'player-recreated');
+    player.destroy?.();
+    youtubePlayerRef.current = null;
+    lastLoadedVideoRef.current = null;
+    createPlayer();
+  };
+  window.addEventListener('online', recreatePlayer);
+  document.addEventListener('visibilitychange', recreatePlayer);
 
   if (window.YT?.Player) {
     createPlayer();
@@ -815,7 +865,12 @@ useEffect(() => {
 
   return () => {
     clearTimeout(retryTimer);
+    clearTimeout(readyTimer);
     script?.removeEventListener('error', onScriptError);
+    script?.removeEventListener('load', onScriptLoad);
+    widgetScript()?.removeEventListener('error', onScriptError);
+    window.removeEventListener('online', recreatePlayer);
+    document.removeEventListener('visibilitychange', recreatePlayer);
     window.removeEventListener('online', retryWhenVisible);
     document.removeEventListener('visibilitychange', retryWhenVisible);
     youtubePlayerRef.current?.destroy?.();
@@ -884,9 +939,14 @@ useEffect(() => {
     player.playVideo?.();
     // getPlayerState() is still UNSTARTED/BUFFERING right after playVideo(), so checking it immediately
     // flagged every start as blocked. Ask for a tap only if PLAYING has not arrived after a grace period.
-    const confirmTimer = setTimeout(() => {
-      if (player.getPlayerState?.() !== window.YT?.PlayerState?.PLAYING) setNeedsUserPlay(true);
-    }, AUTOPLAY_CONFIRM_MS);
+    // A song still buffering was not blocked, only slow: a tap would not help, so look again later.
+    let confirmTimer = null;
+    const confirm = () => {
+      const state = player.getPlayerState?.();
+      if (state === window.YT?.PlayerState?.BUFFERING) confirmTimer = setTimeout(confirm, AUTOPLAY_CONFIRM_MS);
+      else if (state !== window.YT?.PlayerState?.PLAYING) setNeedsUserPlay(true);
+    };
+    confirmTimer = setTimeout(confirm, AUTOPLAY_CONFIRM_MS);
     return () => clearTimeout(confirmTimer);
   } else {
     player.pauseVideo?.();
@@ -902,6 +962,7 @@ useEffect(() => {
     if (player?.getDuration) setTrackDuration(player.getDuration() || 0);
     iframeSelectionTickRef.current?.();
     roomTickRef.current?.();
+    pausedTickRef.current?.();
   }, 500);
   return () => window.clearInterval(timer);
 }, []);
@@ -932,6 +993,45 @@ roomTickRef.current = () => {
   if (!driftMonitor.shouldCorrect({ commandSeq, expected, actual, duration: Number(player.getDuration?.()), now })) return;
   diagnosticsRef.current?.record('together', 'drift-corrected', { videoId: room.videoId, seconds: Math.round((expected - actual) * 10) / 10 });
   player.seekTo?.(expected, true);
+};
+
+// After a dropped connection YouTube waits longer and longer before it tries again by itself. If the song has
+// not moved shortly after the connection is back, load it again where it stopped (or where the room is now).
+useEffect(() => {
+  let timer = null;
+  const onOnline = () => {
+    clearTimeout(timer);
+    const player = youtubePlayerRef.current;
+    const videoId = activeVideoIdRef.current;
+    if (!player || !playerReady || !youtubeAllowed || !playbackIntentRef.current) return;
+    const stoppedAt = Number(player.getCurrentTime?.()) || 0;
+    timer = setTimeout(() => {
+      const states = window.YT?.PlayerState || {};
+      if (!playbackIntentRef.current || activeVideoIdRef.current !== videoId || ![states.BUFFERING, states.UNSTARTED].includes(player.getPlayerState?.())) return;
+      if (Math.abs((Number(player.getCurrentTime?.()) || 0) - stoppedAt) > 0.5) return;
+      const loadStart = lastLoadStartRef.current?.videoId === videoId ? lastLoadStartRef.current.startSeconds : 0;
+      diagnosticsRef.current?.record('youtube', 'reloaded-after-reconnect', { videoId });
+      setPlayerError('');
+      requestPlayerVideo(player, 'load', videoId, roomPositionFor(videoId) ?? (stoppedAt || loadStart));
+    }, RECONNECT_GRACE_MS);
+  };
+  window.addEventListener('online', onOnline);
+  return () => { clearTimeout(timer); window.removeEventListener('online', onOnline); };
+}, [playerReady, youtubeAllowed, playbackMode]);
+
+// Personal Mode: a song paused in the YouTube player itself, or by a phone hiding the tab, is paused here too,
+// or the bar would go on showing Pause and need two taps. The event alone is not enough (a late one can belong
+// to the song before), so it has to stay paused for a while.
+pausedTickRef.current = () => {
+  const player = youtubePlayerRef.current;
+  const pausedHere = playbackMode === 'personal' && playerReady && playbackIntentRef.current && !needsUserPlay && document.visibilityState !== 'hidden'
+    && player?.getPlayerState?.() === window.YT?.PlayerState?.PAUSED && startedVideoRef.current === activeVideoIdRef.current && player.getVideoData?.()?.video_id === activeVideoIdRef.current;
+  pausedTicksRef.current = pausedHere ? pausedTicksRef.current + 1 : 0;
+  if (pausedTicksRef.current < 3) return;
+  pausedTicksRef.current = 0;
+  playbackIntentRef.current = false;
+  setPlaying(false);
+  publishRoomState(current, false, 'play_pause');
 };
 
 // Phones pause YouTube in a hidden tab without the app asking. Back in view, a Together song that was
@@ -1058,19 +1158,23 @@ useEffect(() => {
     setAccountHistory([]);
     setHomeSearched({});
     setHomeStatus('idle');
-    const [prefsResult, favoritesResult, historyResult] = await Promise.all([
-      supabase.from('pw_user_preferences').select('playback_mode, share_activity').eq('user_id', session.user.id).maybeSingle(),
+    // The mode is applied as soon as it is here: Together Mode waits for it.
+    const loadPreferences = async () => {
+      const prefsResult = await supabase.from('pw_user_preferences').select('playback_mode, share_activity').eq('user_id', session.user.id).maybeSingle();
+      if (cancelled) return;
+      if (prefsResult.error) console.error('Could not load PurpleWave preferences:', prefsResult.error.message);
+      setPlaybackMode(prefsResult.data?.playback_mode || defaultMode);
+      if (prefsResult.data) setShareActivity(prefsResult.data.share_activity ?? true);
+      setModeOwner(session.user.id);
+    };
+    const [, favoritesResult, historyResult] = await Promise.all([
+      loadPreferences(),
       supabase.from('pw_favorites').select('video_id, title, artist, thumbnail').eq('user_id', session.user.id).order('created_at', { ascending: false }),
       // History only feeds recommendations: if it fails, preferences and favourites still load.
       Promise.resolve().then(() => supabase.from('pw_listening_history').select('video_id, title, artist, thumbnail, played_at').eq('user_id', session.user.id).order('played_at', { ascending: false }).limit(300)).catch(error => ({ error }))
     ]);
     if (cancelled) return;
     setAccountLoad(prev => ({ ...prev, failed: Boolean(favoritesResult.error || historyResult.error) }));
-    if (prefsResult.error) console.error('Could not load PurpleWave preferences:', prefsResult.error.message);
-    if (prefsResult.data) {
-      setPlaybackMode(prefsResult.data.playback_mode || defaultMode);
-      setShareActivity(prefsResult.data.share_activity ?? true);
-    } else setPlaybackMode(defaultMode);
     if (favoritesResult.error) console.error('Could not load favourites:', favoritesResult.error.message);
     else setLiked((favoritesResult.data || []).map(row => ({ id: row.video_id, title: row.title, artist: row.artist || '', duration: 'YouTube', thumbnail: row.thumbnail || thumb(row.video_id) })));
     if (historyResult.error) console.error('Could not load listening history:', historyResult.error.message);
@@ -1108,7 +1212,13 @@ useEffect(() => {
   };
   reloadPlaylistsRef.current = refresh;
   migrateLocalPlaylists(supabase, userId).catch(() => false).then(refresh);
-  const onFocus = () => { if (document.visibilityState !== 'hidden') refresh(); };
+  // Coming back to the tab fires both events: load once for the two.
+  let lastReturn = 0;
+  const onFocus = () => {
+    if (document.visibilityState === 'hidden' || Date.now() - lastReturn < 500) return;
+    lastReturn = Date.now();
+    refresh();
+  };
   window.addEventListener('focus', onFocus);
   document.addEventListener('visibilitychange', onFocus);
   return () => { cancelled = true; reloadPlaylistsRef.current = null; window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onFocus); };
@@ -1124,6 +1234,19 @@ useEffect(() => {
   setActiveViewState('Your Library');
   setToast('That playlist is no longer available');
 }, [playlistsReady, playlists, activeView]);
+
+// Whatever could not be loaded without a connection loads when it is back, without a tap.
+useEffect(() => {
+  if (!session?.user?.id) return undefined;
+  const onOnline = () => {
+    if (providersUnknown) refreshProviders();
+    if (accountLoad.failed) setAccountLoad(prev => ({ ...prev, attempt: prev.attempt + 1 }));
+    if (playlistsLoad.status === 'error') reloadPlaylistsRef.current?.();
+    if (homeStatus === 'error') setHomeAttempt(n => n + 1);
+  };
+  window.addEventListener('online', onOnline);
+  return () => window.removeEventListener('online', onOnline);
+}, [session?.user?.id, providersUnknown, accountLoad.failed, playlistsLoad.status, homeStatus]);
 
 async function savePreferences(next = {}) {
   if (!session?.user?.id) return;
@@ -1212,30 +1335,6 @@ async function changeActivityPrivacy(share) {
   if (ok) { setShareActivity(share); setToast(share ? 'Listening activity is shared' : 'Listening activity is private'); }
 }
 
-useEffect(() => {
-  const checkSupabase = async () => {
-    try {
-      const response = await fetch(
-        `${import.meta.env.VITE_SUPABASE_URL}/auth/v1/health`,
-        {
-          headers: {
-            apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
-          },
-        }
-      );
-
-      console.log(
-        'Supabase connection:',
-        response.ok ? 'Connected!' : 'Not connected'
-      );
-    } catch (error) {
-      console.error('Supabase connection error:', error);
-    }
-  };
-
-  checkSupabase();
-}, []);
-
   // Account isolation. Whenever the signed-in account changes (sign-in, sign-out, a different account),
   // every piece of personal state is replaced before the browser paints: with the new account's own
   // recovery snapshot, or with neutral defaults. Supabase-backed lists start empty until that account's
@@ -1257,7 +1356,7 @@ useEffect(() => {
       const position = Number.isFinite(livePosition) && livePosition >= 0 ? livePosition : fallbackPosition;
       localStorage.setItem(snapshotKey(state.accountId), JSON.stringify({
         current: state.current, playing: state.playing, activeView: state.activeView,
-        queue: state.queue, played: state.played, playContext: state.playContext.slice(0, 30), search: state.search, queueVersion: QUEUE_VERSION, position, savedAt: Date.now()
+        queue: state.queue, played: state.played, playContext: state.playContext.slice(0, 30), search: state.search, mode: state.mode, queueVersion: QUEUE_VERSION, position, savedAt: Date.now()
       }));
     } catch (error) { console.warn('Could not save PurpleWave recovery state:', error); }
   }
@@ -1270,6 +1369,9 @@ useEffect(() => {
     const restored = snapshot.current || demoTracks[0];
     accountRef.current = userId;
     setAccountId(userId);
+    const savedMode = ['together', 'personal'].includes(snapshot.mode) ? snapshot.mode : null;
+    if (savedMode) setPlaybackMode(savedMode);
+    setModeOwner(savedMode ? userId : null);
     setCurrent(restored);
     setPlaying(Boolean(snapshot.playing));
     setActiveViewState(snapshot.activeView || 'Home');
@@ -1290,7 +1392,7 @@ useEffect(() => {
     const search = Date.now() - snapshot.savedAt < 12 * 3600 * 1000 && Array.isArray(snapshot.search?.results) ? snapshot.search : null;
     setQuery(search?.term || ''); setResults(search?.results || []); setHasSearched(Boolean(search)); setSearchedTerm(search?.term || ''); setError('');
     searchRequestRef.current += 1; setSearching(false); setShowUploads(false);
-    setMix(null); setSongMenu(null);
+    setMix(null); setSongMenu(null); setWaitingPlay(null);
     setQueueOpen(false); setPlaylistTrack(null); setSettingsOpen(false);
     activeVideoIdRef.current = restored.id;
     playbackIntentRef.current = Boolean(snapshot.playing);
@@ -1312,7 +1414,7 @@ useEffect(() => {
   // Keep the latest state in a ref so the recovery timer itself stays alive. accountId is the owner of
   // this state, set in the same render as the state, so it is never saved under another account.
   useEffect(() => {
-    recoveryStateRef.current = { accountId, current, playing, activeView, queue, played, playContext, currentTime, playbackPosition,
+    recoveryStateRef.current = { accountId, mode: modeOwner === accountId ? playbackMode : undefined, current, playing, activeView, queue, played, playContext, currentTime, playbackPosition,
       search: results.length && !searching ? { term: searchedTerm, results: results.slice(0, 20) } : null };
   });
 
@@ -1344,7 +1446,7 @@ useEffect(() => {
   myDisplayNameRef.current = myDisplayName;
   useEffect(() => {
     setPartnerPresence(null);
-    if (!userId || !ROOM_ID || playbackMode !== 'together') return undefined;
+    if (!userId || !ROOM_ID || !modeKnown || playbackMode !== 'together') return undefined;
     const memberIds = getRoomMemberIds(ROOM_ID).filter(id => id !== userId);
     let active = true;
     const channel = supabase.channel(`pw-presence:${ROOM_ID}`, { config: { private: true, presence: { key: userId } } });
@@ -1357,7 +1459,7 @@ useEffect(() => {
         else { presenceChannelRef.current = null; setPartnerPresence(null); }
       });
     return () => { active = false; presenceChannelRef.current = null; setPartnerPresence(null); supabase.removeChannel(channel); };
-  }, [userId, ROOM_ID, playbackMode]);
+  }, [userId, ROOM_ID, playbackMode, modeKnown]);
   // A changed name reaches the partner without leaving and rejoining.
   useEffect(() => { presenceChannelRef.current?.track?.({ name: myDisplayName }); }, [myDisplayName]);
 
@@ -1373,7 +1475,7 @@ useEffect(() => {
 
   useEffect(() => {
     const onKey = e => {
-      if (e.target.matches('input')) return;
+      if (e.target.matches('input') || e.ctrlKey || e.altKey || e.metaKey) return; // Alt+Left is the browser's Back
       if (e.code === 'Space') { if (e.target.closest?.('button, a, select')) return; e.preventDefault(); togglePlay(); }
       if (e.code === 'ArrowRight') nextTrack();
       if (e.code === 'ArrowLeft') previousTrack();
@@ -1470,7 +1572,7 @@ useEffect(() => {
       setHomeStatus(settled.every(r => r.status === 'rejected') ? 'error' : queries.some(q => olderPicksRef.current.has(q.query)) ? 'older' : 'ready');
     });
     return () => { cancelled = true; };
-  }, [homeQueryKey, youtubeAllowed]);
+  }, [homeQueryKey, youtubeAllowed, homeAttempt]);
 
   // Open a mix: its one search is made only now, and cached. What was found is kept as it is while the mix is
   // open, so its order does not change under the listener.
@@ -1505,11 +1607,26 @@ useEffect(() => {
     return () => { cancelled = true; };
   }, [current?.id, playbackMode, youtubeAllowed]);
 
+  // A song tapped before the provider switches were known; the last tap counts.
+  const [waitingPlay, setWaitingPlay] = useState(null);
+  useEffect(() => {
+    if (!waitingPlay?.answered) return;
+    setWaitingPlay(null);
+    playTrack(waitingPlay.track, waitingPlay.startSeconds, waitingPlay.options);
+  }, [waitingPlay]);
+
   // startSeconds is 0 for every song tap; only a confirmed YouTube video passes where it is playing.
   // options: context (the list it was picked from), historyPos (Previous/Next through played songs),
   // auto (chosen by the recommender, so an unavailable video is skipped).
   function playTrack(track, startSeconds = 0, options = {}) {
     diagnosticsRef.current?.record('playback', 'track-request', { videoId: track?.id || null, source: 'local' });
+    if (!youtubeAllowed && providersUnknown && !options.asked) {
+      // The provider switches are not here yet (first sign-in on this device) or failed: ask, then decide.
+      const waiting = { track, startSeconds, options: { ...options, asked: true } };
+      setWaitingPlay(waiting);
+      refreshProviders().then(() => setWaitingPlay(prev => prev === waiting ? { ...waiting, answered: true } : prev));
+      return;
+    }
     if (!youtubeAllowed) {
       diagnosticsRef.current?.record('playback', 'provider-blocked', { videoId: track?.id || null, providers: providerManager.activeProviderIds() });
       setToast(playbackBlockedText);
@@ -1529,10 +1646,9 @@ useEffect(() => {
       diagnosticsRef.current?.record('youtube', 'autoplay-attempt', { videoId: track.id, source: 'track-selection' });
       lastLoadedVideoRef.current = track.id;
       requestPlayerVideo(player, 'load', track.id, startSeconds);
-      setNeedsUserPlay(false);
-    } else {
-      setNeedsUserPlay(true);
     }
+    // Not ready yet: the song starts with the player, so there is nothing to tap.
+    setNeedsUserPlay(false);
     publishRoomState(track, true, 'track', startSeconds);
     playSerialRef.current += 1;
     autoPickedRef.current = options.auto ? { videoId: track.id, skips: autoPickedRef.current.skips } : { videoId: null, skips: 0 };
@@ -1607,18 +1723,12 @@ useEffect(() => {
         if (lastLoadedVideoRef.current !== current.id) {
           lastLoadedVideoRef.current = current.id;
           requestPlayerVideo(player, 'load', current.id, Math.max(0, currentTime || playbackPosition || 0));
-          setNeedsUserPlay(false);
         } else {
           player.playVideo?.();
         }
-        setNeedsUserPlay(false);
-      } else {
-        setNeedsUserPlay(true);
       }
-    } else {
-      player?.pauseVideo?.();
-      setNeedsUserPlay(false);
-    }
+    } else player?.pauseVideo?.();
+    setNeedsUserPlay(false);
     setPlaying(nextPlaying);
     publishRoomState(current, nextPlaying, 'play_pause');
   }
@@ -1718,6 +1828,7 @@ useEffect(() => {
   // keeps showing the error so they know why.
   handlePlayerErrorRef.current = (code) => {
     const auto = autoPickedRef.current;
+    if (navigator.onLine === false) return; // the connection failed, not the song
     if (!AUTO_SKIP_ERRORS.has(code) || !auto.videoId || auto.videoId !== activeVideoIdRef.current || auto.skips >= 3) return;
     if (playbackMode !== 'personal' && roomControllerIdRef.current !== session?.user?.id) return;
     unavailableIdsRef.current.add(auto.videoId);
@@ -2062,6 +2173,7 @@ useEffect(() => {
     </div>;
   };
 
+if (!session && !authChecked) return <main key="loading" className="login-screen app-loading" aria-busy="true" aria-label="Loading PurpleWave"><div className="login-brand-mark"><Disc3 size={30} aria-hidden="true"/></div></main>;
 if (!session) {
   return (
     <main className="login-screen">
@@ -2142,13 +2254,13 @@ if (!session) {
             {homeSectionsView}
             </div>
           </> : activeView === 'Explore' ? exploreView : activeView === 'Search' ? searchView : libraryView()}
-          <footer>Made for listening <span>✦</span> PurpleWave</footer>
+          {preferencesReady && <footer>Made for listening <span>✦</span> PurpleWave</footer> /* not under the loading placeholder: it would jump */}
         </div>
       </main>
 
       {queueOpen && <div className="queue-panel"><div className="queue-header"><strong>Up next</strong><button className="icon-button" aria-label="Close queue" onClick={() => setQueueOpen(false)}><X/></button></div><div className="now-playing-label">NOW PLAYING</div>{current && <div className="queue-current"><img src={thumb(current.id)} alt=""/><div><strong>{current.title}</strong><span>{current.artist}</span></div></div>}<div className="now-playing-label">NEXT IN QUEUE</div>{queue.filter(t => t.id !== current?.id).map(t=><div className="queue-entry" key={t.id}><button className="queue-item" onClick={() => playTrack(t)}><img src={thumb(t.id)} alt=""/><span>{t.title}<small>{t.artist}</small></span><Play size={15}/></button><button className="icon-button" aria-label={`Remove ${t.title} from queue`} onClick={() => setQueue(prev => prev.filter(q => q.id !== t.id))}><X size={15}/></button></div>)}{!queue.length && <p className="queue-note">Songs you add with the queue button play first.</p>}{upNextPreview && !queue.length && <><div className="now-playing-label">RECOMMENDED NEXT</div><button className="queue-item" onClick={() => playTrack(upNextPreview, 0, { auto: true })}><img src={upNextPreview.thumbnail || thumb(upNextPreview.id)} alt=""/><span>{upNextPreview.title}<small>{upNextPreview.artist}</small></span><Play size={15}/></button></>}</div>}
 
-      <YoutubeDock dock={youtubeDock} setDock={setYoutubeDock} mode={videoDisplayMode} setMode={setVideoDisplayMode} activeView={activeView} playerExpanded={playerExpanded} playerRef={playerRef} playerError={playerError || (playerApiFailed ? 'The YouTube player could not load. Check your connection; PurpleWave will try again.' : '')} current={current} needsUserPlay={needsUserPlay} playing={playing} startRemotePlayback={startRemotePlayback} pointerDiagnostics={pointerDiagnosticsRef.current} diagnostics={diagnosticsRef.current} />
+      <YoutubeDock dock={youtubeDock} setDock={setYoutubeDock} mode={videoDisplayMode} setMode={setVideoDisplayMode} activeView={activeView} playerExpanded={playerExpanded} playerRef={playerRef} playerError={playerError || (playerApiFailed ? 'The YouTube player could not load. Check your connection; PurpleWave will try again.' : '')} current={current} needsUserPlay={needsUserPlay} playerLoading={!playerReady} playing={playing} startRemotePlayback={startRemotePlayback} pointerDiagnostics={pointerDiagnosticsRef.current} diagnostics={diagnosticsRef.current} />
 
       <div className={`player-bar ${playerExpanded ? 'expanded' : ''}`}>
         <i className="mini-progress" aria-hidden="true" style={{ width: `${Math.min(100, 100 * currentTime / Math.max(1, trackDuration || parseDuration(current?.duration) || 1))}%` }}/>
