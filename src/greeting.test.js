@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { QUOTES, QUOTE_CATEGORIES, pickQuote, pickFreshQuote, cleanDisplayName, displayNameFor, PARTNER_NICKNAMES, pickNickname, partnerFromPresence, timeGreeting } from './greeting.js';
+import { QUOTES, QUOTE_CATEGORIES, pickQuote, pickFreshQuote, cleanDisplayName, displayNameFor, PARTNER_NICKNAMES, pickNickname, partnerFromPresence, activityFromPresence, cleanSong, timeGreeting } from './greeting.js';
 
 test('there are at least 60 quotes, each in a known category, with unique ids and text', () => {
   assert.ok(QUOTES.length >= 60, `${QUOTES.length} quotes`);
@@ -75,4 +75,27 @@ test('the time-of-day greeting', () => {
   assert.equal(timeGreeting(9), 'Good morning');
   assert.equal(timeGreeting(14), 'Good afternoon');
   assert.equal(timeGreeting(21), 'Good evening');
+});
+
+test('a partner sharing from Personal Mode is not listening together', () => {
+  const opts = { selfId: 'me', memberIds: ['partner'] };
+  assert.equal(partnerFromPresence({ partner: [{ name: 'Asha', personal: true, sharing: true }] }, opts), null);
+  assert.deepEqual(partnerFromPresence({ partner: [{ name: 'Asha' }, { name: 'Asha', personal: true }] }, opts), { id: 'partner', name: 'Asha' });
+});
+
+test('activity is reported only for the room partner, and only when the entry says it is shared', () => {
+  const opts = { selfId: 'me', memberIds: ['partner'] };
+  const song = { id: 'JGwWNGJdvx8', title: 'Shape of You', artist: 'Ed Sheeran' };
+  for (const state of [null, {}, { partner: [] }, { partner: [{ name: 'Asha' }] }, { partner: [{ name: 'Asha', song }] }, { partner: [{ sharing: 'true', song }] },
+    { me: [{ sharing: true, song }] }, { stranger: [{ sharing: true, song }] }]) assert.equal(activityFromPresence(state, opts), null, JSON.stringify(state));
+  assert.deepEqual(activityFromPresence({ partner: [{ name: 'Asha', sharing: true, song }] }, opts), { name: 'Asha', song });
+  assert.deepEqual(activityFromPresence({ partner: [{ name: 'Asha', sharing: true }] }, opts), { name: 'Asha', song: null });
+  // Two devices: the one that is playing counts.
+  assert.deepEqual(activityFromPresence({ partner: [{ sharing: true, song }, { sharing: true }] }, opts).song, song);
+});
+
+test('only the id, title and artist of a song pass, with sane lengths', () => {
+  assert.deepEqual(cleanSong({ id: 'JGwWNGJdvx8', title: ' Shape  of You ', artist: 'Ed Sheeran', playedAt: 'x', thumbnail: 'https://evil.example/x' }), { id: 'JGwWNGJdvx8', title: 'Shape of You', artist: 'Ed Sheeran' });
+  for (const bad of [null, {}, { id: 'JGwWNGJdvx8' }, { id: '../../evil', title: 'x' }, { id: 'JGwWNGJdvx8', title: { a: 1 } }]) assert.equal(cleanSong(bad), null);
+  assert.equal(cleanSong({ id: 'JGwWNGJdvx8', title: 'x'.repeat(5000) }).title.length, 200);
 });

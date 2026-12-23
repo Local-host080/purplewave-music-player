@@ -22,12 +22,31 @@ export const pickNickname = (random = Math.random) => PARTNER_NICKNAMES[Math.flo
 
 // The partner as Realtime Presence reports them on the room's private channel, or null. Presence keys
 // are account IDs; only the other member of this room counts, never this account on another device.
+// An entry marked personal comes from Personal Mode: it shares activity, but is not listening together.
 export function partnerFromPresence(state, { selfId, memberIds }) {
-  for (const [key, metas] of Object.entries(state || {})) {
-    if (key === selfId || !memberIds.includes(key) || !metas?.length) continue;
+  for (const [key, entries] of Object.entries(state || {})) {
+    const metas = (entries || []).filter(meta => !meta?.personal);
+    if (key === selfId || !memberIds.includes(key) || !metas.length) continue;
     return { id: key, name: cleanDisplayName(metas[metas.length - 1]?.name) };
   }
   return null;
+}
+
+// What the partner shares of their listening, from the same channel: null when they share nothing, song
+// null when they share but are not listening. Being in the room is not sharing; the entry must say so.
+export function activityFromPresence(state, { selfId, memberIds }) {
+  for (const [key, entries] of Object.entries(state || {})) {
+    const metas = (entries || []).filter(meta => meta?.sharing === true);
+    if (key === selfId || !memberIds.includes(key) || !metas.length) continue;
+    return { name: cleanDisplayName(metas[metas.length - 1].name), song: metas.map(meta => cleanSong(meta.song)).filter(Boolean).pop() || null };
+  }
+  return null;
+}
+// The only details of a song that are shared. Used on both sides, so nothing else is sent or shown.
+export function cleanSong(song) {
+  const text = (value, max) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+  const title = text(song?.title, 200);
+  return /^[\w-]{11}$/.test(song?.id) && title ? { id: song.id, title, artist: text(song.artist, 100) } : null;
 }
 
 // Original quotes written for PurpleWave (no song lyrics). Picked once per sign-in or page load.

@@ -36,6 +36,7 @@ vi.mock('./supabaseClient', () => {
       on(type, filter, handler) { if (type === 'presence') ch.handlers[filter.event] = handler; return ch; },
       subscribe(cb) { ch.statusCb = cb; return ch; },
       track: async payload => { ch.tracked.push(payload); },
+      untrack: async () => { ch.tracked.push('untracked'); },
       presenceState: () => ch.state,
     };
     env.channels.push(ch);
@@ -268,13 +269,11 @@ describe('the Together greeting', () => {
     const app = await open(user(OWNER, 'Asha'));
     const old = app.presence();
     await act(async () => { old.statusCb('SUBSCRIBED'); });
-    fireEvent.click(app.button('Settings'));
-    await act(async () => { fireEvent.click(app.button('Personal')); });
-    await settle();
+    await switchAccount(user(OUTSIDER, 'Dev'));
     expect(old.removed).toBe(true);
     old.state = { [PARTNER]: [{}] };
     await act(async () => { old.handlers.sync(); old.statusCb('SUBSCRIBED'); });
-    expect(app.heading()).toMatch(/, Asha$/);
+    expect(app.heading()).toMatch(/, Dev$/);
     expect(old.tracked).toEqual([{ name: 'Asha' }]);
   });
 
@@ -307,17 +306,21 @@ describe('the Together greeting', () => {
 });
 
 describe('Personal Mode', () => {
-  it('joins no presence channel and shows the personal greeting, even for a room member', async () => {
+  it('stays invisible to the partner and shows the personal greeting, even while the partner is in Together Mode', async () => {
     env.prefs[OWNER] = { playback_mode: 'personal', share_activity: true };
     env.room = { id: 'purplewave-private', current_video_id: 'JGwWNGJdvx8', is_playing: true, command_seq: 1, updated_at: new Date().toISOString() };
     const app = await open(user(OWNER, 'Asha'));
     await waitFor(() => expect(app.c.textContent).toContain('Personal playback'));
-    expect(app.presence()).toBeUndefined();
+    // The channel is joined only to see what the partner shares.
+    const ch = app.presence();
+    await act(async () => { ch.statusCb('SUBSCRIBED'); });
+    await presence(ch, { [PARTNER]: [{ name: 'Partner' }] });
+    expect(ch.tracked).toEqual([]);
     expect(app.heading()).toMatch(/, Asha$/);
     expect(app.quote()).toBeTruthy();
   });
 
-  it('leaves the presence channel when switching from Together to Personal', async () => {
+  it('withdraws from the presence channel when switching from Together to Personal', async () => {
     env.room = { id: 'purplewave-private', current_video_id: 'JGwWNGJdvx8', is_playing: false, command_seq: 1, updated_at: new Date().toISOString() };
     const app = await open(user(OWNER, 'Asha'));
     const ch = app.presence();
@@ -327,7 +330,7 @@ describe('Personal Mode', () => {
     fireEvent.click(app.button('Settings'));
     await act(async () => { fireEvent.click(app.button('Personal')); });
     await settle();
-    expect(ch.removed).toBe(true);
+    expect(ch.tracked.at(-1)).toBe('untracked');
     expect(app.heading()).toMatch(/, Asha$/);
   });
 

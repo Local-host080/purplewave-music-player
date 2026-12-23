@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
 import { isAllowedRoomUser, getRoomIdForUser, getRoomMemberIds } from './roomAuthorization.js';
-import { displayNameFor, cleanDisplayName, timeGreeting, pickFreshQuote, pickNickname, partnerFromPresence, NICKNAME_ROOM_ID, MAX_NAME_LENGTH } from './greeting.js';
+import { displayNameFor, cleanDisplayName, timeGreeting, pickFreshQuote, pickNickname, partnerFromPresence, activityFromPresence, cleanSong, NICKNAME_ROOM_ID, MAX_NAME_LENGTH } from './greeting.js';
 import { loadPlaylists, createPlaylist as insertPlaylist, addPlaylistTrack, removePlaylistTrack, renamePlaylist, deletePlaylist, setPlaylistRoom, migrateLocalPlaylists } from './playlists.js';
 import { resolveYoutubePlaybackEvent, getPlaybackDisplayState, AUTOPLAY_CONFIRM_MS } from './youtubePlaybackEvents.js';
 import { recordPendingLoad, requestTrackedPlayerVideo, settlePendingLoad, classifyPlayerSample, readSampleVideoId } from './youtubeIframeSelection.js';
@@ -142,7 +142,6 @@ const [loginError, setLoginError] = useState('');
   // recovery snapshot remembers the mode, so only an account's first sign-in on a device has to wait.
   const [modeOwner, setModeOwner] = useState(null);
   const modeKnown = Boolean(session?.user?.id) && modeOwner === session.user.id;
-  const [shareActivity, setShareActivity] = useState(true);
   const [preferencesReady, setPreferencesReady] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Going to any page (even the one already open) closes Settings, so the page is what you see.
@@ -254,6 +253,9 @@ const [loginError, setLoginError] = useState('');
   const roomTickRef = useRef(null);
   const pausedTickRef = useRef(null);
   const pausedTicksRef = useRef(0); // clock ticks in a row that the song was found paused
+  const [heard, setHeard] = useState(false); // the player is really playing, give or take a short gap between songs
+  const heardTickRef = useRef(null);
+  const silentTicksRef = useRef(0);
   const endedWaitRef = useRef(null); // a song ended here and another device, or a reconnect, should move on
   const roomControllerIdRef = useRef(null);
   const roomPlaybackCommandRef = useRef(null);
@@ -963,6 +965,7 @@ useEffect(() => {
     iframeSelectionTickRef.current?.();
     roomTickRef.current?.();
     pausedTickRef.current?.();
+    heardTickRef.current?.();
   }, 500);
   return () => window.clearInterval(timer);
 }, []);
@@ -1032,6 +1035,12 @@ pausedTickRef.current = () => {
   playbackIntentRef.current = false;
   setPlaying(false);
   publishRoomState(current, false, 'play_pause');
+};
+
+heardTickRef.current = () => {
+  const sounding = youtubePlayerRef.current?.getPlayerState?.() === window.YT?.PlayerState?.PLAYING && Boolean(window.YT?.PlayerState);
+  silentTicksRef.current = sounding ? 0 : silentTicksRef.current + 1;
+  if (sounding !== heard && (sounding || silentTicksRef.current >= 6)) setHeard(sounding);
 };
 
 // Phones pause YouTube in a hidden tab without the app asking. Back in view, a Together song that was
@@ -1160,11 +1169,10 @@ useEffect(() => {
     setHomeStatus('idle');
     // The mode is applied as soon as it is here: Together Mode waits for it.
     const loadPreferences = async () => {
-      const prefsResult = await supabase.from('pw_user_preferences').select('playback_mode, share_activity').eq('user_id', session.user.id).maybeSingle();
+      const prefsResult = await supabase.from('pw_user_preferences').select('playback_mode').eq('user_id', session.user.id).maybeSingle();
       if (cancelled) return;
       if (prefsResult.error) console.error('Could not load PurpleWave preferences:', prefsResult.error.message);
       setPlaybackMode(prefsResult.data?.playback_mode || defaultMode);
-      if (prefsResult.data) setShareActivity(prefsResult.data.share_activity ?? true);
       setModeOwner(session.user.id);
     };
     const [, favoritesResult, historyResult] = await Promise.all([
@@ -1254,7 +1262,6 @@ async function savePreferences(next = {}) {
   const values = {
     user_id: session.user.id,
     playback_mode: next.playback_mode ?? playbackMode,
-    share_activity: next.share_activity ?? shareActivity,
     updated_at: new Date().toISOString()
   };
   const { error } = await supabase.from('pw_user_preferences').upsert(values, { onConflict: 'user_id' });
@@ -1330,10 +1337,43 @@ function changeTaste(change) {
 }
 const toggleStyle = name => changeTaste(({ styles }) => ({ styles: styles.includes(name) ? styles.filter(s => s !== name) : [...styles, name] }));
 
+// Sharing listening activity: this account's own choice, saved like the name, and off until it is switched on
+// here. The older pw_user_preferences.share_activity is not consent: it is true by default, and was saved as
+// true along with every change of mode, so it is not read any more.
+const [shareChoice, setShareChoice] = useState(null); // { owner, value, unsaved }: chosen here, newer than the session
+const [shareSaving, setShareSaving] = useState(false);
+const SHARING_OFF = 'pw-sharing-off:'; // + account ID: switched off here, but not saved to the account yet
 async function changeActivityPrivacy(share) {
-  const ok = await savePreferences({ share_activity: share });
-  if (ok) { setShareActivity(share); setToast(share ? 'Listening activity is shared' : 'Listening activity is private'); }
+  const owner = session?.user?.id;
+  if (!owner || shareSaving) return;
+  // Switching off counts at once, and stays so on this device, also after a restart, even if it cannot be saved.
+  if (!share) { setShareChoice({ owner, value: false, unsaved: true }); try { localStorage.setItem(SHARING_OFF + owner, '1'); } catch {} }
+  setShareSaving(true);
+  const { error } = await supabase.auth.updateUser({ data: { share_activity: share } }).catch(e => ({ error: e }));
+  setShareSaving(false);
+  if (!error) { try { localStorage.removeItem(SHARING_OFF + owner); } catch {} }
+  if (accountRef.current !== owner) return;
+  if (error) {
+    console.error('Could not save the sharing choice:', error.message);
+    setToast(share ? 'Could not save your settings' : 'Sharing is off on this device. It could not be saved yet; PurpleWave will try again.');
+    return;
+  }
+  setShareChoice({ owner, value: share });
+  setToast(share ? 'Listening activity is shared' : 'Listening activity is private');
 }
+const retrySharingOffRef = useRef(null);
+retrySharingOffRef.current = () => { if (shareChoice?.unsaved && shareChoice.owner === session?.user?.id && document.visibilityState !== 'hidden') changeActivityPrivacy(false); };
+useEffect(() => {
+  const retry = () => retrySharingOffRef.current();
+  window.addEventListener('online', retry);
+  document.addEventListener('visibilitychange', retry);
+  return () => { window.removeEventListener('online', retry); document.removeEventListener('visibilitychange', retry); };
+}, []);
+useLayoutEffect(() => {
+  const owner = session?.user?.id;
+  try { if (owner && localStorage.getItem(SHARING_OFF + owner)) setShareChoice({ owner, value: false, unsaved: true }); } catch {}
+}, [session?.user?.id]);
+useEffect(() => { retrySharingOffRef.current(); }, [shareChoice?.unsaved, shareChoice?.owner]);
 
   // Account isolation. Whenever the signed-in account changes (sign-in, sign-out, a different account),
   // every piece of personal state is replaced before the browser paints: with the new account's own
@@ -1385,6 +1425,7 @@ async function changeActivityPrivacy(share) {
     setLiked([]);
     setAccountHistory([]);
     setPreferencesReady(false);
+    setHeard(false);
     setPlaylists([]);
     setHomeSearched({});
     setSeedRecs({ forArtist: '', tracks: [] });
@@ -1434,34 +1475,76 @@ async function changeActivityPrivacy(share) {
   const [greetingPicks, setGreetingPicks] = useState(null);
   useLayoutEffect(() => { setGreetingPicks(userId ? { quote: pickFreshQuote(), nickname: pickNickname() } : null); setNameDraft(null); setTasteDraft(null); tasteRef.current = null; }, [userId]);
 
-  // Together Mode presence. While this account is a room member in Together Mode it joins the room's
-  // private Realtime channel, which RLS on realtime.messages opens to that room's members only. The
-  // partner counts as connected only while Presence reports the other member there: not from the
-  // Together setting, the room row or an earlier session. Leaving, errors and mode or account changes
-  // clear it.
+  // Room presence. A room member joins the room's private Realtime channel, which RLS on realtime.messages
+  // opens to that room's members only. The partner counts as connected only while Presence reports the
+  // other member there: not from the Together setting, the room row or an earlier session. Leaving, errors
+  // and account changes clear it. The same channel carries shared listening activity (below), so it is also
+  // joined in Personal Mode, where this account stays invisible unless it shares.
   const [partnerPresence, setPartnerPresence] = useState(null);
+  const [partnerActivity, setPartnerActivity] = useState(null);
+  const [presenceJoin, setPresenceJoin] = useState(null); // a new object each time the channel is joined
+  const [presenceAttempt, setPresenceAttempt] = useState(0);
   const presenceChannelRef = useRef(null);
   const myDisplayName = displayNameFor(session?.user);
-  const myDisplayNameRef = useRef(myDisplayName);
-  myDisplayNameRef.current = myDisplayName;
   useEffect(() => {
-    setPartnerPresence(null);
-    if (!userId || !ROOM_ID || !modeKnown || playbackMode !== 'together') return undefined;
+    const clear = () => { presenceChannelRef.current = null; setPresenceJoin(null); setPartnerPresence(null); setPartnerActivity(null); };
+    clear();
+    if (!userId || !ROOM_ID || !modeKnown) return undefined;
     const memberIds = getRoomMemberIds(ROOM_ID).filter(id => id !== userId);
     let active = true;
+    let reopenTimer = null;
     const channel = supabase.channel(`pw-presence:${ROOM_ID}`, { config: { private: true, presence: { key: userId } } });
-    const sync = () => { if (active) setPartnerPresence(partnerFromPresence(channel.presenceState?.(), { selfId: userId, memberIds })); };
+    const sync = () => {
+      if (!active) return;
+      const state = channel.presenceState?.();
+      setPartnerPresence(partnerFromPresence(state, { selfId: userId, memberIds }));
+      setPartnerActivity(activityFromPresence(state, { selfId: userId, memberIds }));
+    };
     channel.on('presence', { event: 'sync' }, sync).on('presence', { event: 'join' }, sync).on('presence', { event: 'leave' }, sync)
       .subscribe(status => {
         if (!active) return;
         diagnosticsRef.current?.record('together', 'presence-status', { status });
-        if (status === 'SUBSCRIBED') { presenceChannelRef.current = channel; channel.track?.({ name: myDisplayNameRef.current }); }
-        else { presenceChannelRef.current = null; setPartnerPresence(null); }
+        clearTimeout(reopenTimer);
+        if (status === 'SUBSCRIBED') { presenceChannelRef.current = channel; setPresenceJoin({ consent: false, tracked: false }); return; }
+        clear();
+        // A channel the server closed is not rejoined by the Realtime client.
+        if (status === 'CLOSED') reopenTimer = setTimeout(() => setPresenceAttempt(n => n + 1), ROOM_REOPEN_MS);
       });
-    return () => { active = false; presenceChannelRef.current = null; setPartnerPresence(null); supabase.removeChannel(channel); };
-  }, [userId, ROOM_ID, playbackMode, modeKnown]);
-  // A changed name reaches the partner without leaving and rejoining.
-  useEffect(() => { presenceChannelRef.current?.track?.({ name: myDisplayName }); }, [myDisplayName]);
+    return () => { active = false; clearTimeout(reopenTimer); clear(); supabase.removeChannel(channel); };
+  }, [userId, ROOM_ID, modeKnown, presenceAttempt]);
+
+  // What the partner sees of this account on that channel: the name in Together Mode and, only if this account
+  // shares its listening activity, the song that is really playing. Nothing is stored. Each new song is sent
+  // only after the server says that sharing is still on, as it may have been switched off on another device.
+  const shareActivity = shareChoice && shareChoice.owner === userId ? shareChoice.value : session?.user?.user_metadata?.share_activity === true;
+  const audible = accountId === userId && playerReady && youtubeAllowed && playing && heard && !needsUserPlay;
+  const sharedSong = shareActivity && audible ? JSON.stringify(cleanSong(current)) : 'null';
+  useEffect(() => {
+    const channel = presenceChannelRef.current;
+    if (!presenceJoin || !channel) return undefined;
+    const together = playbackMode === 'together';
+    const song = JSON.parse(sharedSong);
+    const send = meta => {
+      if (meta) channel.track?.(meta);
+      else if (presenceJoin.tracked) channel.untrack?.();
+      presenceJoin.tracked = Boolean(meta);
+    };
+    const withoutActivity = together ? { name: myDisplayName } : null;
+    const withActivity = { name: myDisplayName, ...(!together && { personal: true }), sharing: true, ...(song && { song }) };
+    if (!shareActivity) { presenceJoin.consent = false; send(withoutActivity); return undefined; }
+    if (!song && presenceJoin.consent) { send(withActivity); return undefined; }
+    if (together && !presenceJoin.tracked) send(withoutActivity);
+    let cancelled = false;
+    const timeout = new Promise(resolve => setTimeout(resolve, 5000, { error: true }));
+    Promise.race([supabase.auth.getUser(), timeout]).catch(() => ({ error: true })).then(({ data, error }) => {
+      if (cancelled) return;
+      const asked = !error && data?.user?.id === userId;
+      presenceJoin.consent = asked && data.user.user_metadata?.share_activity === true;
+      send(presenceJoin.consent ? withActivity : withoutActivity);
+      if (asked && !presenceJoin.consent) setShareChoice({ owner: userId, value: false });
+    });
+    return () => { cancelled = true; };
+  }, [presenceJoin, playbackMode, myDisplayName, shareActivity, sharedSong]);
 
   // A restored tab may have lost its YouTube iframe while Android was locked.
   // Never force background autoplay; offer a user-gesture resume instead.
@@ -2007,7 +2090,7 @@ async function changeActivityPrivacy(share) {
   const Heading = (eyebrow, title, action = null, note = '') => <div className="section-heading"><div><span className="eyebrow">{eyebrow}</span><h2>{title}</h2>{note && <p className="section-note">{note}</p>}</div>{action}</div>;
   const homeNotice = { error: 'Could not reach YouTube for new recommendations. You can still play the songs below.', older: 'YouTube cannot be reached for new recommendations, so some picks are from earlier.', unavailable: 'New recommendations need YouTube, which is switched off right now.' }[homeStatus];
   const greeting = timeGreeting();
-  const partnerLabel = partnerPresence && (ROOM_ID === NICKNAME_ROOM_ID ? greetingPicks?.nickname : partnerPresence.name || 'your partner');
+  const partnerLabel = playbackMode === 'together' && partnerPresence && (ROOM_ID === NICKNAME_ROOM_ID ? greetingPicks?.nickname : partnerPresence.name || 'your partner');
   const together = Boolean(partnerLabel);
   const homeHeading = together ? `${greeting}, ${myDisplayName || 'you'} & ${partnerLabel}` : `${greeting}, ${myDisplayName || 'there'}`;
   const homeSubtitle = together ? 'Listening together right now.' : preferencesReady && !home.isNew ? 'Picked from your own listening.' : 'Your personal music space.';
@@ -2039,7 +2122,14 @@ async function changeActivityPrivacy(share) {
   const TasteStyles = <div className="pw-chip-row taste-row" role="group" aria-label="Styles you like">{STYLES.map(([name]) => <button type="button" className="pw-chip" key={name} aria-pressed={taste.styles.includes(name)} onClick={() => toggleStyle(name)}>{name}</button>)}</div>;
   // Music from the room partner: only songs in playlists they shared with this room (RLS decides which
   // load). Their favourites and history are private, and never requested.
-  const sharedBy = ROOM_ID === NICKNAME_ROOM_ID ? greetingPicks?.nickname : partnerPresence?.name || 'your partner';
+  const sharedBy = ROOM_ID === NICKNAME_ROOM_ID ? greetingPicks?.nickname : partnerPresence?.name || partnerActivity?.name || 'your partner';
+  const partnerTitle = sharedBy && sharedBy[0].toUpperCase() + sharedBy.slice(1);
+  const partnerSong = partnerActivity?.song;
+  const activityView = ROOM_ID && <section className="partner-activity" aria-label="Partner's listening activity" data-listening={partnerSong ? 'true' : undefined}>
+    <span className="cover" aria-hidden="true">{partnerSong ? <img src={thumb(partnerSong.id)} alt=""/> : <Music2 size={18}/>}</span>
+    {partnerSong ? <div><small>{partnerTitle} is listening to</small><strong>{partnerSong.title}</strong>{partnerSong.artist && <small>{partnerSong.artist}</small>}</div>
+      : <div><small>{partnerActivity ? `${partnerTitle} is not listening right now` : `Nothing to show. If ${sharedBy} shares listening activity, the song appears here.`}</small></div>}
+  </section>;
   const sharedWithMe = ROOM_ID && playlistsReady ? playlists.filter(p => p.roomId === ROOM_ID && p.ownerId !== session?.user?.id) : [];
   const sharedTracks = uniqueTracks(sharedWithMe.flatMap(p => [...p.tracks].reverse())).slice(0, 8);
   const sharedSection = ROOM_ID && playlistsReady && <section className="section-block">{Heading('SHARED WITH YOU', `From ${sharedBy}`, null, sharedTracks.length ? 'From playlists they shared with you.' : 'Nothing shared yet. Songs appear here when they share a playlist with you; their favourites stay private.')}{sharedTracks.length > 0 && Rail(sharedTracks, sharedTracks)}</section>;
@@ -2237,9 +2327,9 @@ if (!session) {
           <div className="pw-setting-row taste-setting"><div><strong>Music you like</strong><span>Shapes Made for you and Discover on Home. Not shown to your partner.</span></div>{TasteStyles}</div>
           <div className="pw-setting-row"><div><strong>New music</strong><span>How much of Made for you comes from artists you haven't played.</span></div><div className="pw-mode-buttons" role="group" aria-label="New music">{DISCOVERY.map(([id, label]) => <button type="button" key={id} className={taste.discovery === id ? 'active' : ''} aria-pressed={taste.discovery === id} onClick={() => changeTaste(() => ({ discovery: id }))}>{label}</button>)}</div></div>
           <div className="pw-setting-row"><div><strong>Listening mode</strong><span>Together shares playback with your room partner. Personal keeps your playback separate.</span></div><div className="pw-mode-buttons"><button className={playbackMode === 'together' ? 'active' : ''} onClick={() => changePlaybackMode('together')}>Together</button><button className={playbackMode === 'personal' ? 'active' : ''} onClick={() => changePlaybackMode('personal')}>Personal</button></div></div>
-          <div className="pw-setting-row"><div><strong>Share listening activity</strong><span>{shareActivity ? 'Allow PurpleWave to show your current song when listening presence is added.' : 'Keep your current song hidden from shared listening presence.'}</span></div><button className={`pw-toggle ${shareActivity ? 'on' : ''}`} role="switch" aria-checked={shareActivity} onClick={() => changeActivityPrivacy(!shareActivity)}><span/></button></div>
+          <div className="pw-setting-row"><div><strong>Share listening activity</strong><span>{!ROOM_ID ? 'Only a room partner could see this, and this account has none.' : shareActivity ? 'On. While PurpleWave is open, your room partner sees the song you are playing and whether you are listening.' : 'Off. Your room partner is not told what you play. In Together Mode you still hear the same song.'}</span></div><button className={`pw-toggle ${shareActivity && ROOM_ID ? 'on' : ''}`} role="switch" aria-label="Share listening activity" aria-checked={Boolean(shareActivity && ROOM_ID)} disabled={!ROOM_ID || shareSaving} onClick={() => changeActivityPrivacy(!shareActivity)}><span/></button></div>
           <div className="pw-setting-row together-status" data-ready={roomReady ? 'true' : 'false'}><div><strong>Together Mode</strong><span>{playbackMode === 'personal' ? 'Off. What you play stays on this device.' : roomStatus}</span></div><span className="together-pill">{playbackMode === 'personal' ? 'Personal' : roomReady ? 'Connected' : 'Not connected'}</span></div>
-          <p className="pw-settings-note">Your favourites and listening history are stored in your own account. This privacy choice will be respected when shared listening presence is enabled.</p>
+          <p className="pw-settings-note">Your favourites and listening history stay in your own account. Sharing shows only the current song, only to your room partner, and it is not stored.</p>
           {previewDiagnosticsEnabled && <div className="pw-setting-row"><div><strong>Preview diagnostics</strong><span>Session-only report. Export it to share QA evidence; no telemetry is uploaded automatically.</span></div><button ref={diagnosticsDownloadRef} className="sign-out-button" type="button">Export QA report</button></div>}
           {session && <AdminSettings key={session.user.id} client={supabase} youtubeConfigured={Boolean(apiKey)} onChange={refreshProviders}/>}
           {demoSourcesEnabled && <DemoSources track={current} playing={playing} personal={playbackMode === 'personal'} pauseYouTube={pauseForDemo} playYouTube={playForDemo}/>}
@@ -2250,6 +2340,7 @@ if (!session) {
             <div className="home-view">
             <header className="home-greeting" data-together={together ? 'true' : undefined}><h1>{homeHeading}</h1><p>{homeSubtitle}</p>
               {greetingPicks && <figure className="home-quote"><blockquote><p>{greetingPicks.quote.text}</p></blockquote></figure>}</header>
+            {activityView}
             {homeTop}
             {homeSectionsView}
             </div>

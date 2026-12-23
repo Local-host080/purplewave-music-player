@@ -327,12 +327,12 @@ describe('two accounts on one device', () => {
     fireEvent.click(app.button('Settings'));
     const gate = deferred();
     env.hold[`${A}:pw_user_preferences:upsert`] = gate.promise;
-    fireEvent.click(app.c.querySelector('.pw-toggle'));
+    fireEvent.click(app.button('Together'));
     await switchTo(B);
     gate.open();
     await settle();
     fireEvent.click(app.button('Settings'));
-    expect(app.c.querySelector('.pw-toggle').getAttribute('aria-checked')).toBe('true');
+    expect(app.button('Personal').className).toBe('active');
   });
 });
 
