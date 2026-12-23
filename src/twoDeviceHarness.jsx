@@ -19,16 +19,42 @@ export const getWorld = () => world;
 // The room table and pw_publish_room_command, with the same checks as the function on Test_purplewave.
 function createServer(room, clockAheadMs) {
   const now = () => Date.now() + clockAheadMs;
-  const row = { id: ROOM, current_video_id: null, playback_position: 0, is_playing: false, command_seq: 0, command_id: null, command_by: null, command_type: null, updated_at: new Date(now()).toISOString(), ...room };
+  const row = { id: ROOM, current_video_id: null, playback_position: 0, is_playing: false, command_seq: 0, command_id: null, command_by: null, command_type: null, updated_at: new Date(now()).toISOString(), queue_rev: 0, ...room };
   const commands = [];
+  const entries = []; // pw_shared_queue, with the entries that were played or removed
+  const waiting = () => entries.filter(e => !e.ended);
+  const tell = () => Object.values(world.devices).forEach(d => d.receive({ ...row }));
   return {
-    row, commands, now,
+    row, commands, now, entries,
+    songs: () => waiting().map(e => e.title),
+    withQueue: () => ({ ...row, pw_shared_queue: waiting().map(({ id, added_by, video_id, title, artist }) => ({ id, added_by, video_id, title, artist })) }),
+    // pw_add_to_room_queue and pw_remove_from_room_queue, with the rules that the SQL test checks on Test_purplewave.
+    changeQueue(userId, fn, a) {
+      const refuse = message => ({ data: null, error: { message, code: '42501' } });
+      if (![OWNER, PARTNER].includes(userId)) return refuse('Unauthorized PurpleWave account');
+      if (a.p_room_id !== ROOM) return refuse('Invalid room ID');
+      if (fn === 'pw_add_to_room_queue') {
+        if (entries.some(e => e.request_id === a.p_request_id)) return { data: 'repeat', error: null };
+        if (waiting().some(e => e.video_id === a.p_video_id)) return { data: 'already', error: null };
+        entries.push({ id: entries.length + 1, added_by: userId, request_id: a.p_request_id, video_id: a.p_video_id, title: a.p_title, artist: a.p_artist });
+      } else {
+        const entry = waiting().find(e => e.id === a.p_entry_id);
+        if (!entry) return { data: 'gone', error: null };
+        if (entry.added_by !== userId) return refuse('Only the member who added a song can remove it');
+        entry.ended = true;
+      }
+      row.queue_rev += 1;
+      tell();
+      return { data: fn === 'pw_add_to_room_queue' ? 'added' : 'removed', error: null };
+    },
     canRead: userId => [OWNER, PARTNER].includes(userId),
     publish(userId, a) {
       const refuse = message => ({ data: null, error: { message } });
       if (![OWNER, PARTNER].includes(userId)) return refuse('Unauthorized PurpleWave account');
       if (a.p_room_id !== ROOM) return refuse('Invalid room ID');
       if (!COMMAND_TYPES.includes(a.p_command_type)) return refuse('Invalid command type');
+      if (a.p_queue_entry_id && !waiting().some(e => e.id === a.p_queue_entry_id && e.video_id === a.p_video_id)) return { data: null, error: { message: 'Queue entry is gone', code: 'PW001' } };
+      if (a.p_command_type === 'track') waiting().filter(e => e.video_id === a.p_video_id).forEach(e => { e.ended = true; row.queue_rev += 1; });
       Object.assign(row, { current_video_id: a.p_video_id, playback_position: a.p_position, is_playing: a.p_is_playing, command_id: a.p_command_id,
         command_type: a.p_command_type, command_by: userId, command_seq: row.command_seq + 1, updated_at: new Date(now()).toISOString() });
       commands.push({ ...row });
@@ -72,7 +98,7 @@ function createDevice(name, userId, options = {}) {
   const net = { online: true, live: false, hold: false, drop: false, requestMs: 40, answerMs: 40, eventMs: 60, readMs: 40, loadMs: 600, seekMs: 300, playerReadyMs: 30,
     requestDelays: [], answerDelays: [], eventDelays: [], readDelays: [], ...options };
   const device = {
-    name, userId, net, inbox: [], statuses: null, handler: null, rpc: [], presence: {},
+    name, userId, net, inbox: [], statuses: null, handler: null, rpc: [], reads: [], presence: {},
     deliver(row) { act(() => { device.handler?.({ new: row }); }); },
     receive(row) {
       if (!net.live || !net.online || net.drop) return;
@@ -91,12 +117,16 @@ function clientFor(name) {
   const dev = () => world.devices[name];
   const from = table => {
     if (table === 'pw_provider_settings') return { select: async () => ({ data: [{ provider_id: 'youtube', enabled: true }], error: null }) };
+    let columns = '*';
     const single = async () => {
       if (table === 'pw_user_preferences') return { data: { playback_mode: dev().mode || 'together', share_activity: false }, error: null };
       if (table !== 'pw_room') return { data: null, error: null };
       const d = dev(); const sentAt = Date.now();
       if (!d.net.online) return { data: null, error: { message: 'TypeError: Failed to fetch' } };
-      const data = world.server.canRead(d.userId) ? { ...world.server.row } : null;
+      const queue = columns.includes('pw_shared_queue');
+      d.reads.push(queue ? 'queue' : 'room');
+      if (queue && d.net.failQueue) return { data: null, error: { message: 'upstream error' } };
+      const data = world.server.canRead(d.userId) ? (queue ? world.server.withQueue() : { ...world.server.row }) : null;
       const serverDate = world.server.now();
       await wait(d.net.readDelays.shift() ?? d.net.readMs);
       // What supabaseClient.js does with the Date header (whole seconds) of every answer.
@@ -106,12 +136,12 @@ function clientFor(name) {
     const query = new Proxy({}, { get: (_, key) => {
       if (key === 'then') return resolve => resolve({ data: [], error: null });
       if (key === 'maybeSingle' || key === 'single') return single;
-      return () => query;
+      return arg => { if (key === 'select') columns = arg; return query; };
     } });
     return query;
   };
   return {
-    auth: { getSession: async () => ({ data: { session: dev().userId ? { user: { id: dev().userId } } : null } }), onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }) },
+    auth: { getSession: async () => ({ data: { session: dev().userId ? { user: { id: dev().userId } } : null } }), onAuthStateChange: cb => { dev().signIn = userId => act(() => { dev().userId = userId; cb('SIGNED_IN', userId ? { user: { id: userId } } : null); }); return { data: { subscription: { unsubscribe() {} } } }; } },
     from,
     removeChannel: ch => { if (ch.room) { dev().net.live = false; dev().handler = null; dev().statuses = null; } },
     channel: topic => {
@@ -125,8 +155,9 @@ function clientFor(name) {
       if (!d.net.online) { await wait(d.net.requestMs); return { data: null, error: { message: 'TypeError: Failed to fetch' } }; }
       await wait(d.net.requestDelays.shift() ?? d.net.requestMs);
       if (d.net.failNext) { d.net.failNext = false; return { data: null, error: { message: 'upstream error' } }; }
-      const answer = world.server.publish(d.userId, args);
+      const answer = fn === 'pw_publish_room_command' ? world.server.publish(d.userId, args) : world.server.changeQueue(d.userId, fn, args);
       await wait(d.net.answerDelays.shift() ?? d.net.answerMs);
+      if (d.net.loseAnswer) { d.net.loseAnswer = false; return { data: null, error: { message: 'TypeError: Failed to fetch', code: '' } }; }
       return answer;
     },
   };
@@ -201,6 +232,14 @@ export async function join(name, options = {}) {
     row: title => [...view.container.querySelectorAll('.track-row')].find(r => r.querySelector('.track-name strong')?.textContent === title),
     pick: song => fireEvent.click(device.row(song.title).querySelector('.track-name')),
     enqueue: song => fireEvent.click(device.row(song.title).querySelector('[aria-label="Add to queue"]')),
+    openQueue() { if (!q('.queue-panel')) fireEvent.click(button('Queue')); return q('.queue-panel'); },
+    // The queue as shown: title, and who added it.
+    queue: () => [...device.openQueue().querySelectorAll('.queue-entry')].map(e => { const [, by] = [...e.querySelectorAll('small')].map(x => x.textContent); return [e.querySelector('.queue-item span').childNodes[e.querySelector('em') ? 1 : 0].textContent, by === 'Added by you' ? 'me' : by ? 'partner' : undefined]; }),
+    songs: () => device.queue().map(([title]) => title),
+    unqueue: song => device.openQueue().querySelector(`[aria-label="Remove ${song.title} from queue"]`),
+    toast: () => q('.toast')?.textContent || '',
+    title: () => q('.player-bar .player-track strong')?.textContent,
+    settings: () => q('.pw-settings-panel') || fireEvent.click([...view.container.querySelectorAll('button')].find(b => b.textContent.trim() === 'Settings')),
     mode_: async label => { fireEvent.click([...view.container.querySelectorAll('.pw-mode-buttons button')].find(b => b.textContent.includes(label))); },
     close() { view.unmount(); device.net.live = false; },
   });

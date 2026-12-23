@@ -217,7 +217,7 @@ describe('track and queue', () => {
     agree(A, B, server);
   });
 
-  it("each device's own queue is still there after a refresh, and the room is unchanged", async () => {
+  it("the queue is still there after a refresh, and the room is unchanged", async () => {
     const { A, B, server } = await bothListening();
     B.enqueue(S3); B.enqueue(S4);
     await tick(2500);
