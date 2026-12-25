@@ -205,7 +205,7 @@ const [loginError, setLoginError] = useState('');
   const playerRef = useRef(null);
   const youtubePlayerRef = useRef(null);
   const lastLoadedVideoRef = useRef(null);
-  const lastLoadStartRef = useRef(null);
+  const lastLoadStartRef = useRef(null); // the latest load or cue: which video, from where, and when
   const startedVideoRef = useRef(null); // the loaded video, once it has played: buffering later on is not a first load
   // The latest YouTube load or cue this app asked for (Phase D.3). Recorded only; nothing reads it yet.
   const pendingLoadRef = useRef(null);
@@ -236,6 +236,7 @@ const [loginError, setLoginError] = useState('');
     clearIframeCandidate();
     dismissedIframeVideoRef.current = null;
     startedVideoRef.current = null;
+    lastLoadStartRef.current = { videoId, startSeconds, at: Date.now() };
     return requestTrackedPlayerVideo(pendingLoadRef, player, method, videoId, startSeconds, Date.now());
   };
   // The slider press in progress ({ moved }), or null: while held, the slider only previews until it is let go.
@@ -1046,7 +1047,6 @@ useEffect(() => {
   // The player can become ready long after the room answered, so ask where the song is now.
   const startSeconds = roomPositionFor(current.id) ?? Math.max(0, Number(playbackPosition) || 0);
   lastLoadedVideoRef.current = current.id;
-  lastLoadStartRef.current = { videoId: current.id, startSeconds };
   setPlayerError('');
   if (playing && typeof player.loadVideoById === 'function') {
     // Leave needsUserPlay alone: the play/pause effect below re-runs for the new video and flags a
@@ -1069,15 +1069,18 @@ useEffect(() => {
   if (lastLoadedVideoRef.current === remoteSeekRequest.videoId) {
     const position = roomPositionFor(remoteSeekRequest.videoId) ?? Math.max(0, Number(remoteSeekRequest.position) || 0);
     const started = hasVideoStarted(player) || startedVideoRef.current === remoteSeekRequest.videoId;
-    const loadStart = lastLoadStartRef.current?.videoId === remoteSeekRequest.videoId ? lastLoadStartRef.current.startSeconds : null;
+    const load = lastLoadStartRef.current?.videoId === remoteSeekRequest.videoId ? lastLoadStartRef.current : null;
+    // How far off the load began. After a refresh the saved song starts to load before the room answers, behind
+    // it by as long as the refresh took; the loading time then comes on top, and the song had to be corrected
+    // with an audible seek. Time spent loading since then is not a wrong start.
+    const loadingFor = load && playbackIntentRef.current ? (Date.now() - load.at) / 1000 : 0;
     if (started) {
       // A seek interrupts the sound, so a small difference is left alone unless the song is paused.
       const away = Math.abs(position - Number(player.getCurrentTime?.()));
       if (!(away < (playbackIntentRef.current ? SEEK_TOLERANCE_S : 0.1))) player.seekTo?.(position, true);
-    } else if (loadStart === null || Math.abs(position - loadStart) >= 2) {
+    } else if (!load || Math.abs(position - load.startSeconds) >= 2 || Math.abs(position - loadingFor - load.startSeconds) >= SEEK_TOLERANCE_S) {
       // A seekTo sent before the video has started throws the load away and YouTube plays from 0:00,
       // which restarted a device that rejoined after a refresh. Reload at the room position instead.
-      lastLoadStartRef.current = { videoId: remoteSeekRequest.videoId, startSeconds: position };
       if (playbackIntentRef.current) requestPlayerVideo(player, 'load', remoteSeekRequest.videoId, position);
       else requestPlayerVideo(player, 'cue', remoteSeekRequest.videoId, position);
     }
@@ -1311,11 +1314,13 @@ const handleLogin = async (e) => {
     diagnosticsRef.current?.record('auth', 'sign-in-failed', { code: error.code || null, status: error.status || null });
     setLoginError(error.message);
   }
-  else setLoginPassword('');
+  else { setLoginEmail(''); setLoginPassword(''); }
 };
 
 const handleLogout = async () => {
-  await supabase.auth.signOut();
+  const { error } = await supabase.auth.signOut();
+  // Without a connection the server cannot be told, and Supabase keeps the session: sign this device out anyway.
+  if (error) await supabase.auth.signOut({ scope: 'local' });
 };
 // Load this account's private preferences and favourites from Supabase. These tables are owner-scoped
 // by RLS, so every signed-in account loads its own; Together room access is gated separately.
@@ -1584,6 +1589,7 @@ useEffect(() => { retrySharingOffRef.current(); }, [shareChoice?.unsaved, shareC
     setPlayContext(readSaved(snapshot, 'playContext', []));
     setPlaybackPosition(position);
     setCurrentTime(position);
+    setShuffle(false); setRepeat(false);
     setLiked([]);
     setAccountHistory([]);
     setPreferencesReady(false);
@@ -2016,7 +2022,6 @@ useEffect(() => { retrySharingOffRef.current(); }, [shareChoice?.unsaved, shareC
     // Like a remote seek: a seekTo before the video has started plays it from 0:00 (and starts a cued one),
     // so load or cue the song again at the chosen position instead.
     lastLoadedVideoRef.current = current.id;
-    lastLoadStartRef.current = { videoId: current.id, startSeconds: seconds };
     if (playbackIntentRef.current) requestPlayerVideo(player, 'load', current.id, seconds);
     else requestPlayerVideo(player, 'cue', current.id, seconds);
   }
@@ -2159,7 +2164,9 @@ useEffect(() => { retrySharingOffRef.current(); }, [shareChoice?.unsaved, shareC
   }
   async function addToPlaylist(playlistId, track) {
     setPlaylistTrack(null);
+    const owner = accountRef.current;
     const { error } = await addPlaylistTrack(supabase, playlistId, track);
+    if (accountRef.current !== owner) return; // another account signed in meanwhile
     if (error) { console.error('Could not add to playlist:', error.message); setToast('Could not add to playlist'); return; }
     const target = playlists.find(p => p.id === playlistId);
     playlistsEditsRef.current += 1;
@@ -2168,14 +2175,17 @@ useEffect(() => { retrySharingOffRef.current(); }, [shareChoice?.unsaved, shareC
     setToast(!target ? 'Added to playlist' : target.ids.includes(track.id) ? `Already in ${target.name}` : `Added to ${target.name}`);
   }
   async function removeFromPlaylist(playlist, track) {
-    const { error } = await removePlaylistTrack(supabase, playlist.id, track.id);
+    const owner = accountRef.current;
+    const { gone, error } = await removePlaylistTrack(supabase, playlist.id, track.id);
+    if (accountRef.current !== owner) return; // another account signed in meanwhile
     if (error) { console.error('Could not remove from playlist:', error.message); setToast('Could not remove from playlist'); return; }
+    if (gone) { playlistGone(playlist); return; }
     playlistsEditsRef.current += 1;
     setPlaylists(prev => prev.map(p => p.id !== playlist.id ? p
       : { ...p, ids: p.ids.filter(id => id !== track.id), tracks: (p.tracks || []).filter(t => t.id !== track.id) }));
     setToast('Removed from playlist');
   }
-  // A rename or delete that touched no row: the playlist was deleted or stopped being shared with
+  // A change that touched no row: the playlist was deleted or stopped being shared with
   // this account since the list was loaded. The database allowed nothing, so say so and catch up.
   function playlistGone(playlist) {
     playlistsEditsRef.current += 1;
@@ -2186,7 +2196,9 @@ useEffect(() => { retrySharingOffRef.current(); }, [shareChoice?.unsaved, shareC
   async function renamePlaylistTo(playlist) {
     const name = prompt('Rename playlist', playlist.name)?.trim();
     if (!name || name === playlist.name) return;
+    const owner = accountRef.current;
     const { data, error } = await renamePlaylist(supabase, playlist.id, name);
+    if (accountRef.current !== owner) return; // another account signed in meanwhile
     if (error) { console.error('Could not rename playlist:', error.message); setToast('Could not rename playlist'); return; }
     if (!data?.length) { playlistGone(playlist); return; }
     playlistsEditsRef.current += 1;
@@ -2196,7 +2208,9 @@ useEffect(() => { retrySharingOffRef.current(); }, [shareChoice?.unsaved, shareC
   async function deletePlaylistNow(playlist) {
     const warning = playlist.roomId ? ' It is shared, so it will be deleted for your partner too.' : '';
     if (!confirm(`Delete "${playlist.name}"?${warning}`)) return;
+    const owner = accountRef.current;
     const { data, error } = await deletePlaylist(supabase, playlist.id);
+    if (accountRef.current !== owner) return; // another account signed in meanwhile
     if (error) { console.error('Could not delete playlist:', error.message); setToast('Could not delete playlist'); return; }
     if (!data?.length) { playlistGone(playlist); return; }
     playlistsEditsRef.current += 1;
@@ -2206,8 +2220,11 @@ useEffect(() => { retrySharingOffRef.current(); }, [shareChoice?.unsaved, shareC
   }
   async function togglePlaylistSharing(playlist) {
     const roomId = playlist.roomId ? null : ROOM_ID;
-    const { error } = await setPlaylistRoom(supabase, playlist.id, roomId);
+    const owner = accountRef.current;
+    const { data, error } = await setPlaylistRoom(supabase, playlist.id, roomId);
+    if (accountRef.current !== owner) return; // another account signed in meanwhile
     if (error) { console.error('Could not change playlist sharing:', error.message); setToast('Could not change sharing'); return; }
+    if (!data?.length) { playlistGone(playlist); return; }
     playlistsEditsRef.current += 1;
     setPlaylists(prev => prev.map(p => p.id === playlist.id ? { ...p, roomId } : p));
     setToast(roomId ? 'Shared with your Together partner' : 'Playlist is private again');
@@ -2416,7 +2433,9 @@ useEffect(() => { retrySharingOffRef.current(); }, [shareChoice?.unsaved, shareC
   const createPlaylist = async () => {
     const name = prompt('Name your playlist')?.trim();
     if (!name || !session?.user?.id) return null;
-    const { data, error } = await insertPlaylist(supabase, session.user.id, name);
+    const owner = session.user.id;
+    const { data, error } = await insertPlaylist(supabase, owner, name);
+    if (accountRef.current !== owner) return null; // another account signed in meanwhile
     if (error) { console.error('Could not create playlist:', error.message); setToast('Could not create playlist'); return null; }
     playlistsEditsRef.current += 1;
     setPlaylists(p => [...p, data]);

@@ -33,14 +33,19 @@ export async function addPlaylistTrack(supabase, playlistId, track) {
     { onConflict: 'playlist_id,video_id', ignoreDuplicates: true });
 }
 
-// Both return the rows changed: none means the playlist is gone or no longer shared with this account
+// Renaming, deleting and sharing return the rows changed: none means the playlist is gone or no longer shared with this account
 // (RLS hides it, so the database changes nothing and reports no error).
 export async function renamePlaylist(supabase, playlistId, name) {
   return supabase.from('pw_personal_playlists').update({ name }).eq('id', playlistId).select('id');
 }
 
+// No row removed is fine when the partner removed the song first, but not when the playlist itself is gone.
 export async function removePlaylistTrack(supabase, playlistId, videoId) {
-  return supabase.from('pw_personal_playlist_tracks').delete().eq('playlist_id', playlistId).eq('video_id', videoId);
+  const { data, error } = await supabase.from('pw_personal_playlist_tracks').delete()
+    .eq('playlist_id', playlistId).eq('video_id', videoId).select('video_id');
+  if (error || data?.length) return { error };
+  const playlist = await supabase.from('pw_personal_playlists').select('id').eq('id', playlistId);
+  return { error: playlist.error, gone: !playlist.error && !playlist.data?.length };
 }
 
 // Songs go too (ON DELETE CASCADE). A shared playlist disappears for both room members.
@@ -49,7 +54,7 @@ export async function deletePlaylist(supabase, playlistId) {
 }
 
 export async function setPlaylistRoom(supabase, playlistId, roomId) {
-  return supabase.from('pw_personal_playlists').update({ room_id: roomId }).eq('id', playlistId);
+  return supabase.from('pw_personal_playlists').update({ room_id: roomId }).eq('id', playlistId).select('id');
 }
 
 // Playlists made before this change exist only in this browser's localStorage. Copy the ones

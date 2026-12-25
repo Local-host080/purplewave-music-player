@@ -13,7 +13,7 @@ const OWNER = '221500ab-9ba4-494b-8de0-77fbdd19d1c0'; // purplewave-private
 const PARTNER = 'c90f60e2-fd86-4f6c-93cc-d2d7ec31f8c1'; // purplewave-private
 const OUTSIDER = '3b1d6f0e-7a2c-4c55-9a51-2f0f4b7d9e10'; // no room
 
-const env = vi.hoisted(() => ({ session: null, listeners: [], playlists: [], tracks: [], nextId: 100, gate: null, failLoad: false }));
+const env = vi.hoisted(() => ({ session: null, listeners: [], playlists: [], tracks: [], nextId: 100, gate: null, hold: null, failLoad: false }));
 
 vi.mock('./supabaseClient', () => {
   const uid = () => env.session?.user?.id || null;
@@ -53,7 +53,9 @@ vi.mock('./supabaseClient', () => {
       return { data: q.op === 'select' ? [] : null, error: null };
     };
     // A held load answers with the data as it was when it was asked, like a slow network request.
+    // A held change reaches the database at once, but its answer comes late.
     const settle = () => {
+      if (env.hold && q.op !== 'select') { const answer = run(); return env.hold.promise.then(() => answer); }
       if (!(table === 'pw_personal_playlists' && q.op === 'select' && env.gate)) return Promise.resolve().then(run);
       const answer = JSON.parse(JSON.stringify(run()));
       return env.gate.promise.then(() => answer);
@@ -90,7 +92,7 @@ const { default: App } = await import('./App.jsx');
 
 afterEach(() => {
   cleanup(); vi.unstubAllGlobals(); delete window.YT; localStorage.clear();
-  Object.assign(env, { session: null, listeners: [], playlists: [], tracks: [], nextId: 100, gate: null, failLoad: false });
+  Object.assign(env, { session: null, listeners: [], playlists: [], tracks: [], nextId: 100, gate: null, hold: null, failLoad: false });
 });
 
 const settle = (ms = 20) => act(async () => { await new Promise(r => setTimeout(r, ms)); });
@@ -230,6 +232,86 @@ describe('shared playlist changes', () => {
     await settle();
     expect(app.rows()).toEqual(['First Song']);
     expect(app.toast()).toBe('Removed from playlist');
+  });
+});
+
+describe('Phase 15: no message about something that did not happen', () => {
+  it('removing a song from a playlist that is no longer shared ends on the Library and says why', async () => {
+    env.playlists = [SHARED()];
+    env.tracks = [song(1, 'aaaaaaaaaa1', 'First Song'), song(1, 'aaaaaaaaaa2', 'Second Song')];
+    reopenOn(PARTNER, 'playlist:1');
+    const app = await open(PARTNER);
+    env.playlists[0].room_id = null; // the owner stops sharing it
+    await act(async () => { fireEvent.click(app.c.querySelector('[aria-label="Remove Second Song from playlist"]')); });
+    await settle();
+    expect(env.tracks).toHaveLength(2);
+    expect(app.toast()).toBe('That playlist is no longer available');
+    expect(app.title()).toBe('Your Library');
+  });
+
+  it('sharing changed on a playlist the partner has just deleted says it is gone', async () => {
+    env.playlists = [SHARED()];
+    reopenOn(OWNER, 'playlist:1');
+    const app = await open(OWNER);
+    env.playlists = []; // the partner deletes it
+    await act(async () => { fireEvent.click(app.button('Stop sharing')); });
+    await settle();
+    expect(app.toast()).toBe('That playlist is no longer available');
+    expect(app.sidebarPlaylist('Our Songs')).toBeUndefined();
+  });
+});
+
+describe('Phase 15: answers that arrive after another account signed in', () => {
+  const late = async (start) => {
+    const release = (() => { let done; const promise = new Promise(r => { done = r; }); env.hold = { promise }; return done; })();
+    await start();
+    await switchTo(OUTSIDER);
+    env.hold = null;
+    await act(async () => { release(); });
+    await settle();
+  };
+  const quiet = app => {
+    expect(app.c.textContent).not.toContain('Owner Only');
+    expect(app.c.textContent).not.toContain('Secret Plans');
+    expect(app.toast()).toBeUndefined();
+  };
+
+  it('a new playlist is not shown to the next account', async () => {
+    const app = await open(OWNER);
+    app.nav('Your Library');
+    vi.stubGlobal('prompt', () => 'Secret Plans');
+    await late(() => act(async () => { fireEvent.click(app.button('New playlist')); }));
+    expect(env.playlists.map(p => p.user_id)).toEqual([OWNER]); // it was made, for its owner
+    quiet(app);
+  });
+
+  it('a song added to a private playlist does not name that playlist to the next account', async () => {
+    env.playlists = [PRIVATE()];
+    const app = await open(OWNER);
+    app.nav('Explore');
+    fireEvent.click(app.c.querySelector('.track-row [aria-label="Add to playlist"]'));
+    await late(() => act(async () => { fireEvent.click([...app.c.querySelectorAll('.playlist-picker .nav-link')].find(b => b.textContent === 'Owner Only')); }));
+    quiet(app);
+  });
+
+  for (const action of ['Rename', 'Delete', 'Share with partner']) it(`${action}: the page and messages of the next account are left alone`, async () => {
+    env.playlists = [PRIVATE()];
+    reopenOn(OWNER, 'playlist:2');
+    const app = await open(OWNER);
+    vi.stubGlobal('prompt', () => 'Secret Plans');
+    vi.stubGlobal('confirm', () => true);
+    await late(() => act(async () => { fireEvent.click(app.button(action)); }));
+    quiet(app);
+    expect(app.c.querySelector('.home-greeting')).not.toBeNull(); // still on its own Home
+  });
+
+  it('a song removed from a playlist: no message for the next account', async () => {
+    env.playlists = [PRIVATE()];
+    env.tracks = [song(2, 'aaaaaaaaaa1', 'First Song')];
+    reopenOn(OWNER, 'playlist:2');
+    const app = await open(OWNER);
+    await late(() => act(async () => { fireEvent.click(app.c.querySelector('[aria-label="Remove First Song from playlist"]')); }));
+    quiet(app);
   });
 });
 

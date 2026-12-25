@@ -18,7 +18,7 @@ const A_QUEUED = { id: 'aQueued0001', title: 'A Queued Song', artist: 'A Artist'
 const B_OWN = { id: 'bOwnSong001', title: 'B Own Song', artist: 'B Artist' };
 const A_TITLES = [A_SECRET.title, A_QUEUED.title];
 
-const env = vi.hoisted(() => ({ session: null, listeners: [], db: {}, gate: null, room: null, roomHandler: null, seq: 10 }));
+const env = vi.hoisted(() => ({ session: null, listeners: [], db: {}, gate: null, room: null, roomHandler: null, seq: 10, offline: false, signOuts: [] }));
 
 vi.mock('./supabaseClient', () => {
   const uid = () => env.session?.user?.id || null;
@@ -75,7 +75,15 @@ vi.mock('./supabaseClient', () => {
       getSession: async () => ({ data: { session: env.session } }),
       onAuthStateChange: (cb) => { env.listeners.push(cb); return { data: { subscription: { unsubscribe() { env.listeners = env.listeners.filter(l => l !== cb); } } } }; },
       signInWithPassword: async ({ email }) => { env.session = { user: { id: EMAILS[email], email } }; emit('SIGNED_IN'); return { error: null }; },
-      signOut: async () => { env.session = null; emit('SIGNED_OUT'); return {}; },
+      // As supabase-js does: signing out everywhere needs the server, and without it the session stays. Signing
+      // out of this device removes the session first, whatever the server says.
+      signOut: async ({ scope = 'global' } = {}) => {
+        env.signOuts.push(scope);
+        const error = env.offline ? { name: 'AuthRetryableFetchError', message: 'Failed to fetch' } : null;
+        if (error && scope !== 'local') return { error };
+        env.session = null; emit('SIGNED_OUT');
+        return { error };
+      },
     },
     from, channel, removeChannel: () => {},
     rpc: async (name, args) => {
@@ -92,7 +100,7 @@ const { default: App } = await import('./App.jsx');
 
 afterEach(() => {
   cleanup(); vi.unstubAllGlobals(); delete window.YT; localStorage.clear();
-  Object.assign(env, { session: null, listeners: [], db: {}, gate: null, room: null, roomHandler: null, seq: 10 });
+  Object.assign(env, { session: null, listeners: [], db: {}, gate: null, room: null, roomHandler: null, seq: 10, offline: false, signOuts: [] });
 });
 
 const settle = (ms = 20) => act(async () => { await new Promise(r => setTimeout(r, ms)); });
@@ -264,6 +272,47 @@ describe('two accounts on one browser', () => {
     await signInAs(app, 'b@test.local');
     await settle(50);
     expect(env.db.pw_listening_history.filter(r => r.user_id === USER_B).map(r => r.video_id)).toEqual([B_OWN.id]);
+  });
+});
+
+describe('Phase 15: signing out', () => {
+  it('works without a connection: this device is signed out and shows nothing of the account', async () => {
+    seedAccounts();
+    const app = mount();
+    await userAListens(app);
+    env.offline = true;
+    await signOut(app);
+    expect(env.session).toBeNull();
+    expect(app.c.querySelector('.player-bar')).toBeNull();
+    for (const title of A_TITLES) expect(app.text()).not.toContain(title);
+  });
+
+  it('with a connection signs out everywhere, once', async () => {
+    seedAccounts();
+    const app = mount();
+    await signInAs(app, 'a@test.local');
+    await signOut(app);
+    expect(env.signOuts).toEqual(['global']);
+  });
+
+  it('leaves neither the email nor the password in the sign-in form', async () => {
+    seedAccounts();
+    const app = mount();
+    await signInAs(app, 'a@test.local');
+    await signOut(app);
+    expect(app.c.querySelector('#login-email').value).toBe('');
+    expect(app.c.querySelector('#login-password').value).toBe('');
+  });
+
+  it('Shuffle and Repeat switched on by one account are off for the next', async () => {
+    seedAccounts();
+    const app = mount();
+    const on = label => app.c.querySelector(`.player-bar [aria-label="${label}"]`).getAttribute('aria-pressed');
+    await signInAs(app, 'a@test.local');
+    for (const label of ['Shuffle', 'Repeat']) { fireEvent.click(app.c.querySelector(`.player-bar [aria-label="${label}"]`)); expect(on(label)).toBe('true'); }
+    await signOut(app);
+    await signInAs(app, 'b@test.local');
+    expect([on('Shuffle'), on('Repeat')]).toEqual(['false', 'false']);
   });
 });
 
