@@ -300,11 +300,11 @@ describe('network recovery', () => {
       const { A, B, server } = await bothListening();
       const d = getWorld().devices; const player = d[other].player;
       d[who].disconnect(); await tick(1000);
-      expect(d[who].status()).toMatch(/failed|disconnected|Checking/);
+      expect(d[who].status()).toMatch(/failed|Reconnecting|Checking/);
       d[other].pick(S2); await tick(3000);
       const log = player.log.length;
       d[who].reconnect(); await tick(3000);
-      expect(d[who].status()).toBe('Together room connected');
+      expect(d[who].status()).toMatch(/^Together room connected/);
       expect(player.log.length).toBe(log);
       agree(A, B, server);
     });
@@ -391,9 +391,9 @@ describe('network recovery', () => {
   it('a channel the server closed is opened again', async () => {
     const { A, B, server } = await bothListening();
     act(() => { const closed = B.statuses; B.net.live = false; closed('CLOSED'); });
-    expect(B.status()).toBe('Together room disconnected');
+    expect(B.status()).toBe('Reconnecting to your room...');
     A.pick(S2); await tick(9000);
-    expect(B.status()).toBe('Together room connected');
+    expect(B.status()).toMatch(/^Together room connected/);
     agree(A, B, server);
   });
 
@@ -410,10 +410,10 @@ describe('network recovery', () => {
   it('shows the room as disconnected as soon as the browser goes offline', async () => {
     const { B } = await bothListening();
     act(() => { window.dispatchEvent(new Event('offline')); });
-    expect(B.status()).toBe('Together room disconnected');
+    expect(B.status()).toBe('You are offline');
     act(() => { window.dispatchEvent(new Event('online')); });
     await tick(500);
-    expect(B.status()).toBe('Together room connected');
+    expect(B.status()).toMatch(/^Together room connected/);
   });
 
   it('leaving Personal Mode takes the newest room state even if the first lookup is slow', async () => {

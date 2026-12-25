@@ -75,10 +75,11 @@ export const ROOM_STATUS_TEXT = {
   checking: 'Checking Together room...',
   connected: 'Together room connected',
   unprovisioned: 'Together room is not provisioned',
-  error: 'Room connection failed',
+  error: 'Room connection failed. Trying again...',
   timeout: 'Together room check timed out, retrying...',
   unavailable: 'Together room unavailable',
-  disconnected: 'Together room disconnected',
+  disconnected: 'Reconnecting to your room...',
+  offline: 'You are offline',
   liveUnavailable: 'Together room live updates unavailable',
 };
 
@@ -145,6 +146,13 @@ export function readRoomPlayback(row) {
 export function roomPositionAt(playback, now) {
   return playback.position + (playback.playing && Number.isFinite(playback.at) ? Math.max(0, (now - playback.at) / 1000) : 0);
 }
+
+// A change the partner made longer ago than this is brought up to date without a message.
+export const PARTNER_NEWS_MS = 20000;
+// The partner is said to have joined only after being away this long, not after a short gap in the connection.
+export const PARTNER_AWAY_MS = 10000;
+// A song that changes this close to its end simply follows the one before: nobody changed it.
+export const SONG_END_S = 5;
 
 // Differences below this are not worth the short gap in the sound that a seek causes.
 export const SEEK_TOLERANCE_S = 0.75;
