@@ -48,6 +48,9 @@ function createServer(room, clockAheadMs) {
       return { data: fn === 'pw_add_to_room_queue' ? 'added' : 'removed', error: null };
     },
     canRead: userId => [OWNER, PARTNER].includes(userId),
+    // The private presence channel: who is there, told to everyone who has joined it.
+    presence: {},
+    tellPresence() { Object.values(world.devices).forEach(d => setTimeout(() => act(() => { if (d.net.online) d.onPresence?.(); }), 60)); },
     publish(userId, a) {
       const refuse = message => ({ data: null, error: { message } });
       if (![OWNER, PARTNER].includes(userId)) return refuse('Unauthorized PurpleWave account');
@@ -86,7 +89,7 @@ class FakePlayer {
     if (this.state === 1 || this.state === 0) { this.want = true; this.base = seconds; this.state = 3; this.buffer(this.net.seekMs); this.base = seconds; }
   }
   stall(ms) { this.buffer(ms); }
-  getVideoData() { return { video_id: this.id, title: '' }; }
+  getVideoData() { const song = this.net.titles && this.state === 1 && SONGS.find(s => s.id === this.id); return { video_id: this.id, title: song ? song.title : '', author: song ? song.artist : '' }; }
   getCurrentTime() { return this.position(); }
   getDuration() { return this.duration; }
   getPlayerState() { return this.state; }
@@ -107,8 +110,9 @@ function createDevice(name, userId, options = {}) {
     },
     // Hand over the held messages in the given order (default: as sent).
     release(order) { const rows = order ? order.map(i => device.inbox[i]) : [...device.inbox]; device.inbox = []; rows.forEach(r => device.deliver(r)); },
-    disconnect() { net.online = false; net.live = false; act(() => { device.statuses?.('CHANNEL_ERROR'); }); },
-    reconnect() { net.online = true; net.live = true; act(() => { device.statuses?.('SUBSCRIBED'); }); },
+    disconnect() { net.online = false; net.live = false; device.leaveRoom(); act(() => { device.statuses?.('CHANNEL_ERROR'); device.presenceStatus?.('CHANNEL_ERROR'); }); },
+    reconnect() { net.online = true; net.live = true; act(() => { device.statuses?.('SUBSCRIBED'); device.presenceStatus?.('SUBSCRIBED'); }); world.server.tellPresence(); },
+    leaveRoom() { delete world.server.presence[name]; world.server.tellPresence(); },
   };
   return device;
 }
@@ -143,11 +147,16 @@ function clientFor(name) {
   return {
     auth: { getSession: async () => ({ data: { session: dev().userId ? { user: { id: dev().userId } } : null } }), onAuthStateChange: cb => { dev().signIn = userId => act(() => { dev().userId = userId; cb('SIGNED_IN', userId ? { user: { id: userId } } : null); }); return { data: { subscription: { unsubscribe() {} } } }; } },
     from,
-    removeChannel: ch => { if (ch.room) { dev().net.live = false; dev().handler = null; dev().statuses = null; } },
+    removeChannel: ch => { if (ch.room) { dev().net.live = false; dev().handler = null; dev().statuses = null; } else { dev().presenceStatus = null; dev().onPresence = null; dev().leaveRoom(); } },
     channel: topic => {
       const d = dev(); const ch = { room: !topic.startsWith('pw-presence'), presenceState: () => ({}), track: async () => {}, send: async () => {} };
-      ch.on = (type, _filter, handler) => { if (type === 'postgres_changes') { d.handler = handler; d.filter = _filter; } return ch; };
-      ch.subscribe = cb => { if (ch.room) { d.subscribed = (d.subscribed || 0) + 1; d.statuses = cb; setTimeout(() => { if (d.statuses !== cb || !d.net.online) return; d.net.live = true; cb('SUBSCRIBED'); }, 20); } return ch; };
+      ch.on = (type, _filter, handler) => { if (type === 'postgres_changes') { d.handler = handler; d.filter = _filter; } if (type === 'presence') ch.told = handler; return ch; };
+      if (!ch.room) {
+        ch.presenceState = () => Object.values(world.server.presence).reduce((all, { userId, meta }) => ({ ...all, [userId]: [...(all[userId] || []), meta] }), {});
+        ch.track = async meta => { world.server.presence[name] = { userId: d.userId, meta }; world.server.tellPresence(); };
+        ch.untrack = async () => d.leaveRoom();
+      }
+      ch.subscribe = cb => { if (ch.room) { d.subscribed = (d.subscribed || 0) + 1; d.statuses = cb; setTimeout(() => { if (d.statuses !== cb || !d.net.online) return; d.net.live = true; cb('SUBSCRIBED'); }, 20); } else { d.presenceStatus = cb; d.onPresence = () => ch.told?.(); setTimeout(() => { if (d.presenceStatus !== cb || !d.net.online) return; act(() => cb('SUBSCRIBED')); world.server.tellPresence(); }, 20); } return ch; };
       return ch;
     },
     rpc: async (fn, args) => {
@@ -241,6 +250,7 @@ export async function join(name, options = {}) {
     title: () => q('.player-bar .player-track strong')?.textContent,
     settings: () => q('.pw-settings-panel') || fireEvent.click([...view.container.querySelectorAll('button')].find(b => b.textContent.trim() === 'Settings')),
     mode_: async label => { fireEvent.click([...view.container.querySelectorAll('.pw-mode-buttons button')].find(b => b.textContent.includes(label))); },
+    home: () => { fireEvent.click([...view.container.querySelectorAll('.sidebar button')].find(b => b.textContent === 'Home')); return q('.home-view'); },
     close() { view.unmount(); device.net.live = false; },
   });
   await tick(0);

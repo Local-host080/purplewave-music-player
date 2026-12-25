@@ -2191,6 +2191,7 @@ footer { color: var(--pw-color-text-3); padding-bottom: 22px; }
 .partner-activity > div { display: flex; flex-direction: column; min-width: 0; }
 .partner-activity strong { overflow: hidden; color: var(--pw-color-text-1); font-size: var(--pw-text-sm); font-weight: var(--pw-weight-semibold); white-space: nowrap; text-overflow: ellipsis; }
 .partner-activity small { color: var(--pw-color-text-2); font-size: var(--pw-text-xs); line-height: 1.5; }
+.mobile-player-overlay .next-up { display: block; margin-top: 2px; overflow: hidden; color: var(--pw-color-accent-text); font-size: var(--pw-text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .partner-activity[data-listening] small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .pw-name-field { display: flex; gap: var(--pw-space-2); flex-shrink: 0; }
 .pw-name-field input { width: min(220px, 100%); min-width: 0; padding: 8px 12px; border: 1px solid var(--pw-color-border-strong); border-radius: var(--pw-radius-sm); background: var(--pw-color-surface-1); color: var(--pw-color-text-1); font: inherit; font-size: var(--pw-text-sm); }
