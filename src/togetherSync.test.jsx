@@ -45,6 +45,23 @@ describe('joining', () => {
     });
   }
 
+  // Phase 15. After a refresh the saved song starts to load where it was before, behind the room by as long as
+  // the refresh took. Under 2 s that was left alone, and with the loading time on top it was then corrected
+  // with an audible seek. The clocks have nothing to do with it.
+  for (const [away, clockAheadMs] of [[600, 0], [900, 0], [1200, 0], [1500, 0], [1200, 8000], [1200, -8000]]) {
+    it(`a refresh that takes ${away} ms, with the player ready before the room answers, needs no seek (server clock ${clockAheadMs / 1000} s ahead)`, async () => {
+      const { A, B, server } = await bothListening({ clockAheadMs });
+      const touched = A.player.log.length;
+      B.close(); await tick(away);
+      const back = await join('B', { net: { readMs: 150, loadMs: 800 } }); await tick(6000);
+      expect(back.player.log[0][0]).toBe('load'); // it did start before the room answered
+      expect(back.seeks()).toBe(0);
+      expect(gap()).toBeLessThan(1.5);
+      agree(A, back, server);
+      expect(A.player.log.length).toBe(touched);
+    });
+  }
+
   it('a room lookup answered late does not replace a newer command', async () => {
     const { A, B, server } = await bothListening();
     B.net.readDelays.push(900); // B reconnects and its lookup is slow

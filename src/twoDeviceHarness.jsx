@@ -5,6 +5,10 @@ import { vi } from 'vitest';
 // Phase 6 test harness: two separate copies of the app, each with its own account, YouTube player and
 // network, talking to one simulated room server. Everything runs on fake timers, so message delays,
 // losses and minutes of playback are exact and fast. Nothing here contacts Supabase or YouTube.
+// Vitest's own 5 s limit counts real time: minutes of simulated playback came near it, and on a busy computer
+// went over it. That test then ran on in the background and broke every test after it. Nothing is asserted in
+// real time, so a longer limit hides nothing.
+vi.setConfig({ testTimeout: 30000 });
 export const OWNER = '221500ab-9ba4-494b-8de0-77fbdd19d1c0';
 export const PARTNER = 'c90f60e2-fd86-4f6c-93cc-d2d7ec31f8c1';
 export const ROOM = 'purplewave-private';

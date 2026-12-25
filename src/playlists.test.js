@@ -64,14 +64,14 @@ describe('migrateLocalPlaylists', () => {
 });
 
 describe('editing a playlist', () => {
-  // Records the table, the operation and the filters of one query.
-  function recorder() {
+  // Records the table, the operation and the filters of each query; `rows` are the answers, in order.
+  function recorder(...rows) {
     const seen = [];
     const client = { from: table => {
       const q = { table, filters: [] };
       seen.push(q);
-      const chain = { eq: (k, v) => { q.filters.push([k, v]); return chain; }, select: cols => { q.returning = cols; return chain; }, then: r => r({ error: null }) };
-      return { update: values => { q.op = 'update'; q.values = values; return chain; }, delete: () => { q.op = 'delete'; return chain; } };
+      const chain = { eq: (k, v) => { q.filters.push([k, v]); return chain; }, select: cols => { q.returning = cols; return chain; }, then: r => r({ data: rows.shift(), error: null }) };
+      return { select: cols => { q.op = 'select'; return chain.select(cols); }, update: values => { q.op = 'update'; q.values = values; return chain; }, delete: () => { q.op = 'delete'; return chain; } };
     } };
     return { seen, client };
   }
@@ -90,8 +90,13 @@ describe('editing a playlist', () => {
   });
 
   it('removes one song from one playlist', async () => {
-    const { seen, client } = recorder();
-    await removePlaylistTrack(client, 7, 'v1');
-    assert.deepEqual(seen, [{ table: 'pw_personal_playlist_tracks', op: 'delete', filters: [['playlist_id', 7], ['video_id', 'v1']] }]);
+    const { seen, client } = recorder([{ video_id: 'v1' }]);
+    assert.equal((await removePlaylistTrack(client, 7, 'v1')).gone, undefined);
+    assert.deepEqual(seen, [{ table: 'pw_personal_playlist_tracks', op: 'delete', filters: [['playlist_id', 7], ['video_id', 'v1']], returning: 'video_id' }]);
+  });
+
+  it('when no song was removed, tells a playlist that is gone from a song that was already removed', async () => {
+    assert.equal((await removePlaylistTrack(recorder([], [{ id: 7 }]).client, 7, 'v1')).gone, false);
+    assert.equal((await removePlaylistTrack(recorder([], []).client, 7, 'v1')).gone, true);
   });
 });
